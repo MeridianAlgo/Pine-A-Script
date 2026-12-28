@@ -181,7 +181,7 @@ npm run test:indicators
 
 1. Navigate to the [Pull Requests](https://github.com/MeridianAlgo/Pine-A-Script/pulls) tab
 2. Click "New Pull Request"
-3. Select your branch and the `master` branch
+3. Select your branch and the `main` branch
 4. Fill out the PR template completely
 5. Link any related issues
 6. Request review from maintainers
