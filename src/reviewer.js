@@ -1,5 +1,7 @@
-// Post-conversion check: load the generated module, run it on sample bars, and
-// report that result together with the converter's own warnings.
+// Post-conversion check: run the generated code on sample bars, and report that
+// result together with the converter's own warnings.
+
+import vm from 'node:vm';
 
 // Deterministic random walk, so a review gives the same answer every time.
 function sampleBars(count = 300) {
@@ -20,21 +22,39 @@ function sampleBars(count = 300) {
   return data;
 }
 
-export async function reviewGeneratedCode(code, { executeImport = true, warnings = [] } = {}) {
+// The code is derived from someone else's script, so it runs in a separate V8
+// context with no Node globals, no code generation from strings, and a time
+// limit. This limits what a converter bug could expose; it is not a sandbox.
+function runSample(code, timeout) {
+  const source = `'use strict';
+${code.replace(/^export .*$/gm, '')}
+;(() => {
+  try {
+    const result = run(${JSON.stringify(sampleBars())});
+    return JSON.stringify({ plots: Object.keys(result.plots).length, shapes: Object.keys(result.plotshapes).length, warnings: result.warnings });
+  } catch (error) {
+    return JSON.stringify({ error: String(error?.message ?? error) });
+  }
+})()`;
+  return JSON.parse(vm.runInNewContext(source, Object.create(null), {
+    timeout,
+    microtaskMode: 'afterEvaluate',
+    contextCodeGeneration: { strings: false, wasm: false },
+  }));
+}
+
+export async function reviewGeneratedCode(code, { executeImport = true, warnings = [], timeout = 10000 } = {}) {
   const report = { ok: true, errors: [], warnings: [...warnings], notes: [], suggestions: [], confidence: 0 };
 
   if (executeImport) {
-    let stage = 'load';
     try {
-      const module = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`);
-      stage = 'run';
-      const result = module.run(sampleBars());
+      const result = runSample(code, timeout);
+      if (result.error !== undefined) throw new Error(result.error);
       for (const warning of result.warnings) if (!report.warnings.includes(warning)) report.warnings.push(warning);
-      const count = (group) => Object.keys(result[group]).length;
-      report.notes.push(`Ran 300 sample bars: ${count('plots')} plot(s), ${count('plotshapes')} shape(s).`);
+      report.notes.push(`Ran 300 sample bars: ${result.plots} plot(s), ${result.shapes} shape(s).`);
     } catch (error) {
       report.ok = false;
-      report.errors.push(`${stage === 'load' ? 'Module load' : 'Execution'} error: ${error?.message || error}`);
+      report.errors.push(`Execution error: ${error?.message || error}`);
     }
   } else {
     report.notes.push('Execution check skipped.');

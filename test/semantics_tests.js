@@ -222,6 +222,41 @@ await test('every example converts and runs', async () => {
   assert.deepEqual(failures, []);
 });
 
+await test('names that reach JavaScript internals are rejected', async () => {
+  for (const body of [
+    'x = close.constructor',
+    'type T\n    float __proto__\nplot(1)',
+    'l = line.new(__proto__ = 1)',
+    'prototype = 1',
+  ]) {
+    const result = transpile(`//@version=6\nindicator("t")\n${body}`);
+    assert.equal(result.success, false, body);
+    assert.match(result.error, /reserved name/, body);
+  }
+});
+
+await test('built-in lookups cannot reach inherited JavaScript members', async () => {
+  const run = async (body) => {
+    const { module, result } = await load(body);
+    return { warnings: result.warnings, out: module.run(bars) };
+  };
+  const input = await run('plot(input.int(7, "toString"))');
+  check(input.out.plots.plot.data, [7, 7, 7, 7, 7, 7], 'input title');
+  assert.match((await run('x = math.valueOf()\ny = strategy.valueOf\nplot(1)')).warnings.join(), /math\.valueOf.*strategy\.valueOf/);
+  await assert.rejects(run('a = array.from(1)\nx = a.valueOf()'), /Cannot call method/);
+  await assert.rejects(run('m = matrix.new<float>(1, 1, 0)\nx = matrix.col(m, "constructor")'), /out of bounds/);
+  await assert.rejects(run('m = matrix.new<float>(1, 1, 0)\nx = matrix.row(m, "constructor")'), /out of bounds/);
+});
+
+await test('review runs generated code without Node access or eval, and with a time limit', async () => {
+  const module = (body) => `function run() {\n${body}\n}\nexport { run };\nexport default run;\n`;
+  const review = (body) => reviewGeneratedCode(module(body), { timeout: 500 });
+  const env = await review('return { plots: {}, plotshapes: {}, warnings: [typeof process + typeof require] };');
+  assert.deepEqual(env.warnings, ['undefinedundefined']);
+  assert.match((await review('return Function("return 1")();')).errors.join(), /Code generation from strings/);
+  assert.match((await review('for (;;) {}')).errors.join(), /timed out/);
+});
+
 console.log('='.repeat(60));
 console.log(`Results: ${passed} passed, ${failed} failed out of ${passed + failed} tests`);
 if (failed > 0) process.exit(1);

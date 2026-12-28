@@ -703,7 +703,7 @@ export function createRuntime() {
 
   const input = (defval, title) => {
     const overrides = $.options.inputs ?? {};
-    return title !== undefined && overrides[title] !== undefined ? overrides[title] : defval;
+    return Object.hasOwn(overrides, title) && overrides[title] !== undefined ? overrides[title] : defval;
   };
   for (const kind of ['int', 'float', 'bool', 'string', 'symbol', 'timeframe', 'session', 'color', 'price', 'time', 'text_area', 'enum']) {
     input[kind] = input;
@@ -711,8 +711,9 @@ export function createRuntime() {
   // The script passes the default source as this bar's value; an override names
   // another built-in series such as "hl2".
   input.source = (defval, title) => {
-    const name = ($.options.inputs ?? {})[title];
-    return typeof name === 'string' ? $[name] : defval;
+    const overrides = $.options.inputs ?? {};
+    const name = Object.hasOwn(overrides, title) ? overrides[title] : undefined;
+    return typeof name === 'string' && Object.hasOwn($, name) ? $[name] : defval;
   };
   $.input = input;
 

@@ -34,7 +34,12 @@ function tokenizeLine(text, line, offset, tokens) {
     const start = i;
     if (/[\p{L}_]/u.test(c)) {
       while (i < text.length && /[\p{L}\p{N}_]/u.test(text[i])) i++;
-      push('id', text.slice(start, i), start);
+      const name = text.slice(start, i);
+      // These reach JavaScript internals if they become property names.
+      if (name.startsWith('__') || name === 'constructor' || name === 'prototype') {
+        throw new Error(`"${name}" is a reserved name (line ${line})`);
+      }
+      push('id', name, start);
     } else if (/\d/.test(c) || (c === '.' && /\d/.test(text[i + 1] ?? ''))) {
       const m = /^(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/.exec(text.slice(i));
       i += m[0].length;

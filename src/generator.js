@@ -53,6 +53,9 @@ class Scope {
   }
 }
 
+// Library lookups must not fall through to inherited JavaScript members.
+const own = (object, key) => (object && Object.hasOwn(object, key) ? object[key] : undefined);
+
 class CodeGenerator {
   constructor() {
     this.lines = [];
@@ -517,9 +520,10 @@ class CodeGenerator {
     }
     if (NAMESPACES.includes(root) || root === 'dayofweek') {
       let owner = root === 'dayofweek' ? library.dayofweek : library[root];
-      for (const part of rest) owner = owner?.[part];
+      for (const part of rest) owner = own(owner, part);
       // Some members only exist once a run has started.
-      if (owner !== undefined || root === 'strategy' || root === 'timeframe') {
+      // (`in {}` keeps inherited names such as `valueOf` out.)
+      if (owner !== undefined || ((root === 'strategy' || root === 'timeframe') && !(rest[0] in {}))) {
         return root === 'dayofweek' ? `$.${dotted}` : dotted;
       }
     }
@@ -641,7 +645,7 @@ class CodeGenerator {
       let parts = rest;
       if (root === 'strategy' && (rest[0] === 'closedtrades' || rest[0] === 'opentrades')) parts = [rest.join('_')];
       let target = library[root];
-      for (const part of parts) target = target?.[part];
+      for (const part of parts) target = own(target, part);
       if (typeof target === 'function') {
         const args = this.args(node, dotted, { runtimeNamed: DRAWINGS.has(root) });
         return `${[root, ...parts].join('.')}(${args.join(', ')})`;

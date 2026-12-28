@@ -694,7 +694,7 @@ function createRuntime() {
 
   const input = (defval, title) => {
     const overrides = $.options.inputs ?? {};
-    return title !== undefined && overrides[title] !== undefined ? overrides[title] : defval;
+    return Object.hasOwn(overrides, title) && overrides[title] !== undefined ? overrides[title] : defval;
   };
   for (const kind of ['int', 'float', 'bool', 'string', 'symbol', 'timeframe', 'session', 'color', 'price', 'time', 'text_area', 'enum']) {
     input[kind] = input;
@@ -702,8 +702,9 @@ function createRuntime() {
   // The script passes the default source as this bar's value; an override names
   // another built-in series such as "hl2".
   input.source = (defval, title) => {
-    const name = ($.options.inputs ?? {})[title];
-    return typeof name === 'string' ? $[name] : defval;
+    const overrides = $.options.inputs ?? {};
+    const name = Object.hasOwn(overrides, title) ? overrides[title] : undefined;
+    return typeof name === 'string' && Object.hasOwn($, name) ? $[name] : defval;
   };
   $.input = input;
 
@@ -1169,8 +1170,8 @@ function installObjects($) {
     rows,
     columns: cols,
     elements_count: (m) => rows(m) * cols(m),
-    row: (m, i) => m.d[i].slice(),
-    col: (m, j) => m.d.map((r) => r[j]),
+    row: (m, i) => m.d[check(m.d, i)].slice(),
+    col: (m, j) => (rows(m) ? m.d.map((r) => r[check(r, j)]) : []),
     add_row: (m, i = rows(m), values) => { m.d.splice(i, 0, values ? values.slice() : filled(cols(m))); },
     add_col: (m, j = cols(m), values) => {
       if (!rows(m)) { m.d = (values ?? []).map((v) => [v]); return; }
@@ -1178,8 +1179,8 @@ function installObjects($) {
     },
     remove_row: (m, i = rows(m) - 1) => m.d.splice(i, 1)[0],
     remove_col: (m, j = cols(m) - 1) => m.d.map((r) => r.splice(j, 1)[0]),
-    swap_rows: (m, i, j) => { [m.d[i], m.d[j]] = [m.d[j], m.d[i]]; },
-    swap_columns: (m, i, j) => { for (const r of m.d) [r[i], r[j]] = [r[j], r[i]]; },
+    swap_rows: (m, i, j) => { const a = check(m.d, i), b = check(m.d, j); [m.d[a], m.d[b]] = [m.d[b], m.d[a]]; },
+    swap_columns: (m, i, j) => { for (const r of m.d) { const a = check(r, i), b = check(r, j); [r[a], r[b]] = [r[b], r[a]]; } },
     fill: (m, v, fromRow = 0, toRow = rows(m), fromCol = 0, toCol = cols(m)) => {
       for (let i = fromRow; i < toRow; i++) for (let j = fromCol; j < toCol; j++) m.d[i][j] = v;
     },
@@ -1418,7 +1419,7 @@ function installObjects($) {
     }
     const kind = kindOf(receiver);
     const lib = kind === 'string' || kind === 'number' || kind === 'boolean' ? $.str : $[kind];
-    if (lib && typeof lib[name] === 'function') return lib[name](receiver, ...args);
+    if (lib && Object.hasOwn(lib, name) && typeof lib[name] === 'function') return lib[name](receiver, ...args);
     if (name === 'copy') return $.copy(receiver);
     // Deleting or styling an na drawing does nothing in Pine.
     if (isNa(receiver) && /^(delete|set_)/.test(name)) return NaN;

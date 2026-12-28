@@ -33,6 +33,8 @@ npm test
 
 After converting, the CLI loads the output, runs it on 300 sample bars, and prints any errors and warnings. Use `--no-review` to skip this, or `--no-review-import` to skip only the execution step.
 
+A converted script is a program. The review runs it in a restricted context with a time limit, but Node's `vm` is not a security sandbox, and `run()` in your own code has no restrictions at all. Read scripts from people you do not trust before running them.
+
 ## Running Converted Output
 
 ```javascript

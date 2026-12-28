@@ -6,8 +6,6 @@
 
 const QUALIFIERS = new Set(['const', 'simple', 'series', 'input']);
 const BLOCK_KEYWORDS = new Set(['if', 'for', 'while', 'switch']);
-// Member names that would reach JavaScript internals in the generated code.
-const FORBIDDEN_MEMBERS = new Set(['__proto__', 'constructor', 'prototype']);
 const ASSIGN_OPS = new Set([':=', '+=', '-=', '*=', '/=', '%=']);
 const BINARY_LEVELS = [
   ['or'],
@@ -335,7 +333,6 @@ class Parser {
     for (;;) {
       if (this.eat('.')) {
         const name = this.identifier();
-        if (FORBIDDEN_MEMBERS.has(name)) this.fail(`"${name}" cannot be used as a member name`);
         expr = node('Member', { object: expr, name });
       } else if (this.is('(')) {
         expr = node('Call', { callee: expr, args: this.callArguments(), typeArgs: null, line: this.tok.line });
