@@ -1,6 +1,6 @@
 {
   "name": "pinescript-to-javascript",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "A transpiler that converts PineScript to JavaScript",
   "main": "src/transpiler.js",
   "type": "module",
