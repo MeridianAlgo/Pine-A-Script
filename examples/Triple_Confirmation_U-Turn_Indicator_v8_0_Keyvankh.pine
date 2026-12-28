@@ -1,0 +1,894 @@
+//@version=6
+// =============================================================================
+//  Triple Confirmation U-Turn Indicator v8.0 [Keyvankh]
+//  Author / Developer: Keyvan Khodakhah
+//  License: Mozilla Public License 2.0 (MPL-2.0)
+// =============================================================================
+//
+// It looks for the moment a falling trend line bends upward, on three pairs of timeframes, and draws that moment as a U.
+//
+// THE U-TURN: the slow line (EMA 200) has been falling, is flat or rises again, and a rising candle comes with high volume.
+// A top is the mirror. Three parts follow it, each on its own timeframe, and each part is a third of the position.
+//
+// SIGNALS
+// BUY 1/3 2/3 3/3    a part has made its U-turn; the number is how many of the three are in now.
+// EXIT, 2/3 left      a part has turned down and is closed; the number is how many are still in.
+// EXIT ALL           the last part is out, the trade is closed. An EXIT is not a short.
+//                    TRADE WON (green) or TRADE LOST (red) is the average result of the parts of that trade after costs.
+// yellow diamond     the 2H line has turned but the candle with high volume is still missing. Information, not a signal.
+// grey "weak"        a BUY that was left out, because the EMA 50 still fell too steeply.
+// TREND UP / DN      the 6H EMA 50 has crossed the 6H EMA 200.
+//
+// THE U
+// It is drawn back in time when the first part buys: from where the price last stood at the BUY price, under the lowest price, to the BUY.
+// The BUY is at the end of the right arm, never at the bottom. A U upside down marks EXIT ALL.
+// The dotted U is a turn that is still building. It is no signal: it can fail, and it changes until the first BUY.
+//
+// RULES "Recommended for this market"
+// Coins: a part buys when the slower AND the faster timeframe have turned up (1H with 2H, 2H with 4H, 3H with 6H) and exits when one
+// of them turns down; a BUY that never came into profit is closed early; coins other than Bitcoin buy only while Bitcoin is over its
+// daily EMA 50.  Gold, metals, indices, shares, currencies: 2H, 4H and 6H, each on its own.
+//
+// WEAK TURNS
+// A BUY is left out while the EMA 50 of its own candles still falls steeper than 10 degrees; 45 degrees is one average candle in ten candles.
+// The part then waits for its next U-turn. "Angle and strength (ADX)" also leaves out BUYs with a low ADX.
+//
+// THE TABLES
+// Hold the mouse over a label in the tables to read what it means. The bar at the top counts the checks that point up: the U-turn on five timeframes, the 6H and
+// the daily trend, MACD, RSI, VWAP, buyers against sellers and, for coins, Bitcoin. It is information: BUY and EXIT do not use the count.
+//
+// LIMITS
+// Signals come at the close of a chart candle and do not change after a reload. A larger candle counts only once it has closed.
+// The signals come after the turn, so part of the move is already gone. Long only. Markets without volume data give no signals.
+// The system has no stop of its own; the bottom of the U is shown as a level at which the idea is wrong, and a far safety stop can be
+// switched on as a line with an alert. The panel and the trade plan are information, they do not change the signals.
+// The track record follows the closing prices of your own chart with the cost in the settings. Past results promise nothing.
+//
+indicator("Triple Confirmation U-Turn Indicator v8.0 [Keyvankh]", shorttitle="Triple U-Turn", overlay=true, behind_chart=false, max_labels_count=500, max_polylines_count=100)
+
+// ----------------------------------------------------------------- settings
+const string R_AUTO = "Recommended for this market"
+const string R_OWN = "My own settings below"
+const string M_MIX = "Slow buy, fast exit"
+const string M_NORMAL = "Normal 2H 4H 6H"
+const string M_FAST = "Fast 1H 2H 3H"
+gSys = "U-turn system"
+rules    = input.string(R_AUTO, "Rules", options=[R_AUTO, R_OWN], group=gSys, tooltip="Coins: slow buy, fast exit, failed BUYs closed early, Bitcoin filter. All other markets and gold tokens: normal 2H 4H 6H.")
+modeIn   = input.string(M_MIX, "Own: mode", options=[M_MIX, M_NORMAL, M_FAST], group=gSys)
+failIn   = input.bool(true, "Own: close failed BUYs early", group=gSys)
+btcIn    = input.bool(false, "Own: coins buy only while Bitcoin is over its daily EMA 50", group=gSys)
+volIn    = input.float(0.0, "High volume, times the average (0 = automatic)", minval=0.0, maxval=5.0, step=0.1, group=gSys, tooltip="Automatic: 1.5 in the normal mode, 2.5 in the other two.")
+const string W_OFF = "Off"
+const string W_ANGLE = "Angle only"
+const string W_BOTH = "Angle and strength (ADX)"
+gWeak = "Weak turns"
+weakIn   = input.string(W_ANGLE, "Leave out weak turns", options=[W_ANGLE, W_BOTH, W_OFF], group=gWeak, tooltip="Works on the 2H, 4H and 6H candles of the parts. Not used in the mode Fast 1H 2H 3H.")
+angleIn  = input.float(10.0, "EMA 50 may fall, degrees", minval=0.0, maxval=60.0, step=1.0, group=gWeak)
+adxIn    = input.float(17.7, "ADX at least", minval=5.0, maxval=40.0, step=0.1, group=gWeak)
+showWeak = input.bool(true, "Grey marks: BUYs left out", group=gWeak)
+gSafe = "Safety stop"
+stopOn   = input.bool(false, "Far safety stop as a line with an alert", group=gSafe, tooltip="Information only: the signals and the track record do not use it.")
+stopDays = input.float(4.0, "Distance, average days", minval=1.0, maxval=10.0, step=0.5, group=gSafe)
+gLook = "Look"
+const string T_NEON = "Neon"
+const string T_FIRE = "Ice and fire (color-blind safe)"
+const string T_GOLD = "Gold"
+const string T_CLASSIC = "Classic"
+themeIn    = input.string(T_NEON, "Colors", options=[T_NEON, T_FIRE, T_GOLD, T_CLASSIC], group=gLook)
+showRibbon = input.bool(true, "6H trend ribbon", group=gLook, tooltip="Smoothed for the eye. The signals use the exact lines.")
+showGlow   = input.bool(true, "Glow", group=gLook)
+drawU      = input.string("BUY and EXIT ALL", "Draw the U", options=["BUY and EXIT ALL", "BUY only", "Off"], group=gLook)
+showNext   = input.bool(true, "Dotted U: a turn that is building", group=gLook, tooltip="Information, no signal. It changes with every candle until the first BUY.")
+showDepth  = input.bool(true, "Length and depth under the U", group=gLook)
+showZone   = input.bool(true, "Profit zone from the average BUY price", group=gLook)
+showTags   = input.bool(true, "Price tags on the right", group=gLook, tooltip="Drag the chart a little to the left to give them room.")
+showBars   = input.bool(true, "Color the candles by the parts that are in", group=gLook)
+showLabels = input.bool(true, "BUY and EXIT labels", group=gLook)
+showTrend  = input.bool(true, "TREND UP / TREND DN", group=gLook)
+showEarly  = input.bool(true, "Diamonds: line turned, volume missing", group=gLook)
+showLevel  = input.bool(true, "Bottom of the U as a level", group=gLook)
+const string P_FULL = "Full"
+const string P_SMALL = "Small (phone)"
+const string P_OFF = "Off"
+const string C_TR = "Top right"
+const string C_TL = "Top left"
+const string C_BR = "Bottom right"
+const string C_BL = "Bottom left"
+gTab = "Tables"
+panelSize = input.string(P_FULL, "Panel", options=[P_FULL, P_SMALL, P_OFF], group=gTab)
+panelAt   = input.string(C_TR, "Panel position", options=[C_TR, C_TL, C_BR, C_BL], group=gTab)
+recordOn  = input.bool(true, "Track record", group=gTab, tooltip="Follows the signals on the candles of your own chart, a third of the account in each part, long only.")
+recordAt  = input.string(C_BL, "Track record position", options=[C_BL, C_BR, C_TL, C_TR], group=gTab)
+textIn    = input.string("Small", "Text", options=["Tiny", "Small", "Normal", "Large"], group=gTab)
+costPct   = input.float(0.1, "Cost, % each way", minval=0.0, maxval=1.0, step=0.01, group=gTab)
+fromTime  = input.time(timestamp("01 Jan 2018 00:00 +0000"), "Track record from", group=gTab)
+gRisk = "Trade plan"
+account = input.float(10000.0, "Account", minval=1.0, group=gRisk)
+riskPct = input.float(1.0, "Risk for a trade, % of the account", minval=0.1, maxval=10.0, step=0.1, group=gRisk)
+gAlert = "Alerts"
+webhook = input.bool(false, "Alert text as JSON for a webhook", group=gAlert, tooltip="Create one alert with 'Any alert() function call' to get every signal.")
+
+bool goldToken = syminfo.basecurrency == "PAXG" or syminfo.basecurrency == "XAUT"
+bool isCoin = syminfo.type == "crypto" and not goldToken
+bool isBtc = syminfo.basecurrency == "BTC" or syminfo.basecurrency == "XBT"
+string mode = rules == R_OWN ? modeIn : isCoin ? M_MIX : M_NORMAL
+bool closeFailed = rules == R_OWN ? failIn : isCoin
+bool btcFilter = isCoin and not isBtc and (rules == R_OWN ? btcIn : true)
+bool weakOn = weakIn != W_OFF and mode != M_FAST
+float volTimes = volIn > 0 ? volIn : mode == M_NORMAL ? 1.5 : 2.5
+string name1 = mode == M_MIX ? "1H + 2H" : mode == M_FAST ? "1H" : "2H"
+string name2 = mode == M_MIX ? "2H + 4H" : mode == M_FAST ? "2H" : "4H"
+string name3 = mode == M_MIX ? "3H + 6H" : mode == M_FAST ? "3H" : "6H"
+
+// ----------------------------------------------------------------- the U-turn of one timeframe
+f_uturn() =>
+    float slow = ta.ema(close, 200)
+    float fast = ta.ema(close, 50)
+    float slope = nz((slow - slow[3]) / 3.0 / ta.atr(14))
+    float avgVol = ta.sma(volume, 20)[1]
+    float ratio = nz(avgVol) > 0 ? volume / avgVol : 0.0
+    bool highVol = nz(avgVol) > 0 and volume >= volTimes * avgVol
+    bool bull = highVol and close > open
+    bool bear = highVol and close < open
+    [diPlus, diMinus, adx] = ta.dmi(14, 14)
+    bool adxFalls = nz(adx) < nz(adx[1])
+    float angle50 = math.todegrees(math.atan(10 * nz((fast - fast[3]) / 3.0 / ta.atr(14))))
+    int firm = angle50 < -angleIn ? 0 : weakIn == W_BOTH and nz(adx, 100) < adxIn ? -1 : 1          // 1 good, 0 falls too steeply, -1 no strength
+    var bool on = false
+    var bool leg = false
+    var float neck = na
+    var float price = na
+    var int since = na
+    var float best = 0.0
+    var float lineLow = na
+    lineLow := math.min(nz(lineLow, slow), slow)
+    int change = 0
+    if on
+        if slope >= 0.01
+            leg := true
+        best := math.max(best, close / price - 1.0)
+        bool failed = closeFailed and slow < neck and best <= 0.002 and adxFalls
+        if (slope <= 0 and (leg or slope <= -0.01) and bear) or failed
+            change := -1
+            leg := slope <= -0.01
+    else
+        if slope <= -0.01
+            leg := true
+        if slope >= 0 and leg and bull
+            change := 1
+            leg := slope >= 0.01
+    if change != 0
+        on := change == 1
+        neck := lineLow
+        price := close
+        since := time_close
+        best := 0.0
+        lineLow := slow
+    int state = on ? 1 : 0
+    int ready = not on and leg and slope >= 0 ? 1 : on and leg and slope <= 0 ? -1 : 0
+    [time_close, state, ready, fast, slow, slope, ratio, adx, since, price, firm]
+
+f_state() =>
+    [t, c, r, f, s, sl, vo, ad, si, pr, fi] = f_uturn()
+    [t, c, c[1]]
+f_four() =>
+    [t, c, r, f, s, sl, vo, ad, si, pr, fi] = f_uturn()
+    [t, c, c[1], fi, fi[1]]
+f_two() =>
+    [t, c, r, f, s, sl, vo, ad, si, pr, fi] = f_uturn()
+    [t, c, c[1], r, r[1], fi, fi[1]]
+f_six() =>
+    [t, c, r, f, s, sl, vo, ad, si, pr, fi] = f_uturn()
+    [t, c, c[1], f, f[1], s, s[1], fi, fi[1]]
+f_info() =>
+    [t, c, r, f, s, sl, vo, ad, si, pr, fi] = f_uturn()
+    float rs = ta.rsi(close, 14)
+    var float steep = 0.0
+    steep := sl >= 0 ? 0.0 : math.min(steep, sl)
+    float built = steep < 0 ? 1 - sl / steep : 1.0
+    [t, c, c[1], r, r[1], si, si[1], pr, pr[1], sl, vo, ad, rs, built]
+
+// A larger candle counts only once it has closed; until then the one before it is used.
+f_votes() =>
+    [t1, c1, p1] = request.security(syminfo.tickerid, "60", f_state(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+    [t2, c2, p2, r2, q2, g2, h2] = request.security(syminfo.tickerid, "120", f_two(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+    [t3, c3, p3] = request.security(syminfo.tickerid, "180", f_state(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+    [t4, c4, p4, g4, h4] = request.security(syminfo.tickerid, "240", f_four(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+    [t6, c6, p6, f6, pf6, s6, ps6, g6, h6] = request.security(syminfo.tickerid, "360", f_six(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+    bool done2 = not na(t2) and time_close >= t2
+    bool done6 = not na(t6) and time_close >= t6
+    int v1 = not na(t1) and time_close >= t1 ? c1 : p1
+    int v2 = done2 ? c2 : p2
+    int v3 = not na(t3) and time_close >= t3 ? c3 : p3
+    bool done4 = not na(t4) and time_close >= t4
+    int v4 = done4 ? c4 : p4
+    int v6 = done6 ? c6 : p6
+    int a = mode == M_FAST ? v1 : mode == M_NORMAL ? v2 : math.min(v1, v2)
+    int b = mode == M_FAST ? v2 : mode == M_NORMAL ? v4 : math.min(v2, v4)
+    int d = mode == M_FAST ? v3 : mode == M_NORMAL ? v6 : math.min(v3, v6)
+    [time_close, a, b, d, done6 ? f6 : pf6, done6 ? s6 : ps6, done2 ? r2 : q2, done2 ? g2 : h2, done4 ? g4 : h4, done6 ? g6 : h6]
+
+// Charts up to 1H read the parts on their own candles, larger charts on the 1H candles inside each chart candle.
+simple string voteBase = timeframe.in_seconds() <= 3600 ? timeframe.period : "60"
+[aClose, aA, aB, aD, aFast, aSlow, aReady, aG2, aG4, aG6] = request.security_lower_tf(syminfo.tickerid, voteBase, f_votes())
+
+var array<int> vote = array.from(-1, -1, -1)          // -1 not known yet
+array<bool> turned = array.from(false, false, false)
+var array<int> firmNow = array.from(1, 1, 1)          // 1 good, 0 the EMA 50 falls too steeply, -1 no strength
+var float fastLine = na
+var float slowLine = na
+var int ready2 = 0
+int readyBefore = ready2
+if barstate.isconfirmed and array.size(aClose) > 0
+    int iLast = -1
+    for i = 0 to array.size(aClose) - 1
+        if array.get(aClose, i) <= time_close
+            iLast := i
+    if iLast >= 0
+        array<int> now = array.from(array.get(aA, iLast), array.get(aB, iLast), array.get(aD, iLast))
+        for k = 0 to 2
+            int n = array.get(now, k)
+            if not na(n)
+                array.set(turned, k, array.get(vote, k) >= 0 and n != array.get(vote, k))
+                array.set(vote, k, n)
+        fastLine := nz(array.get(aFast, iLast), fastLine)
+        slowLine := nz(array.get(aSlow, iLast), slowLine)
+        ready2 := nz(array.get(aReady, iLast), 0)
+        if weakOn
+            array.set(firmNow, 0, nz(array.get(aG2, iLast), 1))
+            array.set(firmNow, 1, nz(array.get(aG4, iLast), 1))
+            array.set(firmNow, 2, nz(array.get(aG6, iLast), 1))
+
+f_day() =>
+    int up = ta.ema(close, 50) > ta.ema(close, 200) ? 1 : 0
+    float range14 = ta.atr(14)
+    [time_close, up, up[1], range14, range14[1]]
+[dayT, dayC, dayP, dayR, dayQ] = request.security(syminfo.tickerid, "D", f_day(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+bool dayUp = (not na(dayT) and time_close >= dayT ? dayC : dayP) == 1
+float dayRange = not na(dayT) and time_close >= dayT ? dayR : dayQ
+f_btc_day() =>
+    [close[1], ta.ema(close, 50)[1]]
+[btcClose, btcEma] = request.security("BINANCE:BTCUSDT", "D", f_btc_day(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+bool btcUp = btcClose > btcEma
+
+// ----------------------------------------------------------------- the three parts and the track record
+type Part
+    bool held = false
+    bool waits = false
+    float price = na
+    int since = na
+    float money = 0.0
+    float stop = na
+type Record
+    int trades = 0
+    int left = 0
+    int won = 0
+    float total = 0.0
+    float best = 0.0
+    float worst = 0.0
+    float peak = 1.0
+    float fall = 0.0
+    float holdPeak = na
+    float holdFall = 0.0
+    float inside = 0.0
+    int bars = 0
+    float first = na
+    int start = na
+var array<Part> parts = array.from(Part.new(money=1.0 / 3.0), Part.new(money=1.0 / 3.0), Part.new(money=1.0 / 3.0))
+var Record rec = Record.new()
+float cost = costPct / 100.0
+int partsBefore = 0
+for p in parts
+    partsBefore += p.held ? 1 : 0
+string boughtNames = ""
+string soldNames = ""
+string weakNames = ""
+var float tripSum = 0.0
+var int tripParts = 0
+bool recordRuns = barstate.isconfirmed and time_close >= fromTime and array.get(vote, 2) >= 0
+if recordRuns and na(rec.first)
+    rec.first := close
+    rec.holdPeak := close
+    rec.start := time_close
+if barstate.isconfirmed
+    for [k, p] in parts
+        string nm = k == 0 ? name1 : k == 1 ? name2 : name3
+        if p.held and not na(rec.first) and rec.start < time_close
+            p.money *= close / close[1]
+        if array.get(turned, k)
+            if array.get(vote, k) == 1
+                p.waits := time_close >= fromTime
+            else
+                p.waits := false
+                if p.held
+                    float result = close / p.price * (1 - cost) / (1 + cost) - 1
+                    p.held := false
+                    p.money *= 1 - cost
+                    soldNames += (soldNames == "" ? "" : ", ") + nm + " (" + (result > 0 ? "+" : "") + str.tostring(100 * result, "0.0") + "%)"
+                    tripSum += result
+                    tripParts += 1
+                    if recordRuns
+                        rec.trades += 1
+                        rec.won += result > 0 ? 1 : 0
+                        rec.total += result
+                        rec.best := math.max(rec.best, result)
+                        rec.worst := math.min(rec.worst, result)
+        if p.waits and not p.held and (not btcFilter or btcUp)
+            p.waits := false
+            int firm = array.get(firmNow, k)
+            if firm == 1
+                p.held := true
+                p.price := close
+                p.since := time_close
+                p.stop := close - stopDays * dayRange
+                p.money *= 1 - cost
+                boughtNames += (boughtNames == "" ? "" : ", ") + nm
+            else
+                weakNames += (weakNames == "" ? "" : ", ") + nm + (firm == 0 ? " (EMA 50 falls)" : " (ADX low)")
+                rec.left += 1
+int partsIn = 0
+float equity = 0.0
+float avgPrice = 0.0
+float safety = 0.0
+for p in parts
+    partsIn += p.held ? 1 : 0
+    equity += p.money
+    avgPrice += p.held ? p.price : 0.0
+    safety += p.held ? p.stop : 0.0
+avgPrice := partsIn > 0 ? avgPrice / partsIn : na
+safety := partsIn > 0 ? safety / partsIn : na
+bool safetyHit = stopOn and barstate.isconfirmed and partsBefore > 0 and partsIn > 0 and low <= safety and not (low[1] <= safety[1])
+bool weakTurn = weakNames != ""
+if recordRuns
+    rec.bars += 1
+    rec.inside += partsIn / 3.0
+    rec.peak := math.max(rec.peak, equity)
+    rec.fall := math.max(rec.fall, 1 - equity / rec.peak)
+    rec.holdPeak := math.max(rec.holdPeak, close)
+    rec.holdFall := math.max(rec.holdFall, 1 - close / rec.holdPeak)
+bool buy = boughtNames != ""
+bool sell = soldNames != ""
+bool firstBuy = buy and partsBefore == 0
+bool sellAll = sell and partsIn == 0
+float tripResult = sellAll and tripParts > 0 ? 100 * tripSum / tripParts : na
+if sellAll
+    tripSum := 0.0
+    tripParts := 0
+var int tripStart = na
+var int outSince = na
+if firstBuy
+    tripStart := time_close
+if sellAll
+    outSince := time_close
+bool earlyBuy = barstate.isconfirmed and ready2 == 1 and readyBefore != 1 and partsIn < 3
+bool earlySell = barstate.isconfirmed and ready2 == -1 and readyBefore != -1 and partsIn > 0
+bool trendUp = fastLine >= slowLine
+bool trendUpNow = barstate.isconfirmed and trendUp and not trendUp[1] and not na(slowLine[1])
+bool trendDownNow = barstate.isconfirmed and not trendUp and trendUp[1] and not na(slowLine[1])
+
+// The bottom before a BUY and the top before EXIT ALL
+var float uLow = na
+var int uLowBar = na
+var float uHigh = na
+var int uHighBar = na
+if partsBefore == 0 and (na(uLow) or low <= uLow)
+    uLow := low
+    uLowBar := bar_index
+if partsBefore > 0 and (na(uHigh) or high >= uHigh)
+    uHigh := high
+    uHighBar := bar_index
+float drawLow = uLow
+int drawLowBar = uLowBar
+float drawHigh = uHigh
+int drawHighBar = uHighBar
+if firstBuy
+    uHigh := high
+    uHighBar := bar_index
+if sellAll
+    uLow := low
+    uLowBar := bar_index
+
+// ----------------------------------------------------------------- confirmations on this chart: information only
+float atr = ta.atr(14)
+[macdLine, macdSignal, macdHist] = ta.macd(close, 12, 26, 9)
+float rsi = ta.rsi(close, 14)
+float vwDay = ta.vwap(hlc3)
+float vwLong = ta.vwma(close, 20)
+float vw = timeframe.isintraday and not na(vwDay) ? vwDay : vwLong
+[dPlus, dMinus, adxHere] = ta.dmi(14, 14)
+bool adxUp = adxHere > adxHere[2]
+bool active = atr >= 0.8 * ta.sma(atr, 30)
+float avgHere = ta.sma(volume, 20)[1]
+float volHere = nz(avgHere) > 0 ? volume / avgHere : 0.0
+bool hasVolume = ta.cum(nz(volume)) > 0
+float rng = math.max(high - low, syminfo.mintick)
+float body = math.abs(close - open)
+float lowerWick = math.min(open, close) - low
+float upperWick = high - math.max(open, close)
+bool hammer = body <= rng * 0.45 and lowerWick >= rng * 0.35 and lowerWick >= body * 1.5 and (close - low) / rng >= 0.60
+bool star = body <= rng * 0.45 and upperWick >= rng * 0.35 and upperWick >= body * 1.5 and (close - low) / rng <= 0.40
+bool bullEngulf = close[1] < open[1] and close > open and open <= close[1] and close >= open[1]
+bool bearEngulf = close[1] > open[1] and close < open and open >= close[1] and close <= open[1]
+var string candleName = "none"
+var int candleSide = 0
+var int candleBar = 0
+if hammer or bullEngulf or star or bearEngulf
+    candleName := bullEngulf ? "engulf ▲" : bearEngulf ? "engulf ▼" : hammer ? "hammer ▲" : "star ▼"
+    candleSide := bullEngulf or (hammer and not bearEngulf) ? 1 : -1
+    candleBar := bar_index
+bool candleFresh = candleSide != 0 and bar_index - candleBar <= 3
+
+// ----------------------------------------------------------------- colors: the theme, and cards that follow a dark or light chart
+color cUp = switch themeIn
+    T_FIRE => color.rgb(64, 170, 255)
+    T_GOLD => color.rgb(255, 200, 70)
+    T_CLASSIC => color.rgb(38, 166, 154)
+    => color.rgb(0, 240, 165)
+color cUpDeep = switch themeIn
+    T_FIRE => color.rgb(20, 95, 190)
+    T_GOLD => color.rgb(165, 115, 15)
+    T_CLASSIC => color.rgb(18, 115, 105)
+    => color.rgb(0, 140, 100)
+color cDown = switch themeIn
+    T_FIRE => color.rgb(255, 145, 40)
+    T_GOLD => color.rgb(175, 115, 255)
+    T_CLASSIC => color.rgb(239, 83, 80)
+    => color.rgb(255, 55, 105)
+color cDownDeep = switch themeIn
+    T_FIRE => color.rgb(190, 85, 10)
+    T_GOLD => color.rgb(105, 55, 190)
+    T_CLASSIC => color.rgb(180, 45, 45)
+    => color.rgb(185, 20, 75)
+color cGold = themeIn == T_GOLD ? color.rgb(255, 235, 170) : color.rgb(255, 205, 60)
+color cBlue = color.rgb(95, 180, 255)
+bool dark = color.r(chart.bg_color) + color.g(chart.bg_color) + color.b(chart.bg_color) < 384
+color cText = dark ? color.rgb(232, 238, 250) : color.rgb(20, 28, 48)
+color cSoft = dark ? color.rgb(135, 150, 180) : color.rgb(95, 108, 135)
+color cBack = dark ? color.new(color.rgb(9, 13, 27), 6) : color.new(color.rgb(252, 253, 255), 4)
+color cHead = dark ? color.new(color.rgb(20, 29, 56), 4) : color.new(color.rgb(230, 235, 246), 4)
+color cUpText = dark ? cUp : cUpDeep
+color cDownText = dark ? cDown : cDownDeep
+color cGoldText = dark ? cGold : color.rgb(170, 115, 0)
+// a card color between "down" and "up": v from -1 to 1
+f_heat(float v) =>
+    float x = math.max(-1.0, math.min(1.0, nz(v)))
+    color deep = x >= 0 ? cUpDeep : cDownDeep
+    color.new(deep, 92 - 67 * math.abs(x))
+f_side(float v) => v >= 0 ? cUpText : cDownText
+
+// ----------------------------------------------------------------- ribbon, zone, candles
+int soft = math.max(3, math.min(36, 2 * int(math.round(21600.0 / timeframe.in_seconds()))))
+float eyeFast = ta.wma(ta.wma(fastLine, soft), soft)
+float eyeSlow = ta.wma(ta.wma(slowLine, soft), soft)
+float rFast = showRibbon ? nz(eyeFast, fastLine) : na
+float rSlow = showRibbon ? nz(eyeSlow, slowLine) : na
+bool eyeUp = rFast >= rSlow
+color cFast = eyeUp ? cUp : cDown
+color cSlow = eyeUp ? cUpDeep : cDownDeep
+plot(showGlow ? rFast : na, "Glow wide", color=color.new(cFast, 93), linewidth=14, editable=false, display=display.pane)
+plot(showGlow ? rFast : na, "Glow", color=color.new(cFast, 84), linewidth=6, editable=false, display=display.pane)
+pF = plot(rFast, "6H EMA 50, smoothed", color=color.new(cFast, 0), linewidth=2)
+plot(rFast + (rSlow - rFast) * 0.2, "Silk 1", color=color.new(cFast, 72), editable=false, display=display.pane)
+plot(rFast + (rSlow - rFast) * 0.4, "Silk 2", color=color.new(cFast, 78), editable=false, display=display.pane)
+plot(rFast + (rSlow - rFast) * 0.6, "Silk 3", color=color.new(cFast, 84), editable=false, display=display.pane)
+plot(rFast + (rSlow - rFast) * 0.8, "Silk 4", color=color.new(cFast, 89), editable=false, display=display.pane)
+pS = plot(rSlow, "6H EMA 200, smoothed", color=color.new(cSlow, 35), linewidth=1)
+fill(pF, pS, math.max(rFast, rSlow), math.min(rFast, rSlow), eyeUp ? color.new(cFast, 66) : color.new(cFast, 98), eyeUp ? color.new(cFast, 98) : color.new(cFast, 66), title="Ribbon")
+bool inside = partsIn > 0 and not firstBuy
+pAvg = plot(showZone and inside ? avgPrice : na, "Average BUY price", color=color.new(cBlue, 15), linewidth=1, style=plot.style_linebr)
+pNow = plot(showZone and inside ? close : na, "Price", color=color.new(color.white, 100), style=plot.style_linebr, editable=false, display=display.pane)
+fill(pAvg, pNow, math.max(avgPrice, close), math.min(avgPrice, close), close >= avgPrice ? color.new(cUp, 72) : color.new(cDown, 98), close >= avgPrice ? color.new(cUp, 98) : color.new(cDown, 72), title="Profit zone")
+plot(showLevel and inside ? drawLow : na, "Bottom of the U", color=color.new(cGold, 35), linewidth=1, style=plot.style_linebr)
+plot(stopOn and inside ? safety : na, "Safety stop", color=color.new(cDown, 20), linewidth=2, style=plot.style_linebr)
+bool upCandle = close >= open
+color candle = partsIn == 3 ? (upCandle ? cUp : cUpDeep) : partsIn == 2 ? color.new(upCandle ? cUp : cUpDeep, 22) : partsIn == 1 ? color.new(upCandle ? cUp : cUpDeep, 45) : upCandle ? color.rgb(150, 165, 200) : color.rgb(84, 96, 130)
+barcolor(showBars ? candle : na, title="Candles by parts")
+bgcolor(btcFilter and not btcUp and partsIn < 3 ? color.new(color.orange, 96) : na, title="Bitcoin filter holds BUYs back")
+plotshape(showEarly and earlyBuy, "Line turned up, volume missing", style=shape.diamond, location=location.belowbar, color=color.new(cGold, 10), size=size.tiny)
+plotshape(showEarly and earlySell, "Line turned down, volume missing", style=shape.diamond, location=location.abovebar, color=color.new(cGold, 10), size=size.tiny)
+
+// ----------------------------------------------------------------- the U: both arms at the signal price, the bottom just under the lowest price
+max_bars_back(high, 4900)
+max_bars_back(low, 4900)
+type Shape
+    int left = 0
+    float base = na
+    float arm = na
+    float bend = 2.4
+type Drawing
+    array<polyline> glow
+var array<Drawing> drawings = array.new<Drawing>()
+var array<polyline> nextU = array.new<polyline>()
+f_shape(int atBar, float atPrice, bool isBottom) =>
+    Shape s = Shape.new()
+    int back = bar_index - atBar
+    if back <= 3000
+        s.base := atPrice + (isBottom ? -0.4 : 0.4) * atr
+        s.arm := isBottom ? math.max(close, s.base + 2.0 * atr) : math.min(close, s.base - 2.0 * atr)
+        int most = math.min(bar_index, back + math.min(math.max(20, 2 * back), 1500))
+        int left = back
+        while left < most and (isBottom ? high[left] < s.arm : low[left] > s.arm)
+            left += 1
+        s.left := math.min(math.max(left, 8), bar_index)
+        float half = s.left / 2.0
+        // the roundest curve that leaves nearly all candles inside
+        int step = math.max(1, int(s.left / 200))
+        for i = 0 to 4
+            s.bend := 2.4 + 0.5 * i
+            int seen = 0
+            int out = 0
+            for k = 0 to s.left by step
+                float y = s.base + (s.arm - s.base) * math.pow(math.abs(k - half) / half, s.bend)
+                seen += 1
+                out += (isBottom ? low[k] < y : high[k] > y) ? 1 : 0
+            if out <= 0.08 * seen
+                break
+    s
+// the curve up to a part of its height: 1 is the whole U, 0.25 the lowest quarter
+f_curve(Shape s, float part) =>
+    array<chart.point> pts = array.new<chart.point>()
+    float half = s.left / 2.0
+    float wide = half * math.pow(part, 1 / s.bend)
+    int n = math.max(8, math.min(int(2 * wide), 240))
+    for i = 0 to n
+        float k = half + wide - 2 * wide * i / n
+        int kk = int(math.round(k))
+        array.push(pts, chart.point.from_index(bar_index - kk, s.base + (s.arm - s.base) * math.pow(math.abs(kk - half) / half, s.bend)))
+    pts
+f_draw_u(int atBar, float atPrice, bool isBottom, color c) =>
+    Shape s = f_shape(atBar, atPrice, isBottom)
+    if s.left > 0
+        array<chart.point> whole = f_curve(s, 1.0)
+        bool round = array.size(whole) < 40
+        Drawing d = Drawing.new(array.new<polyline>())
+        polyline.new(whole, closed=true, line_color=color.new(c, 100), fill_color=color.new(c, 94), line_width=1)
+        polyline.new(whole, curved=round, line_color=color.new(c, 5), line_width=2)
+        if showGlow
+            for h in array.from(0.6, 0.32, 0.14, 0.04)
+                array.push(d.glow, polyline.new(f_curve(s, h), closed=true, line_color=color.new(c, 100), fill_color=color.new(c, 92), line_width=1))
+            array.push(d.glow, polyline.new(whole, curved=round, line_color=color.new(c, 90), line_width=14))
+            array.push(d.glow, polyline.new(whole, curved=round, line_color=color.new(c, 78), line_width=7))
+            array.push(drawings, d)
+            if array.size(drawings) > 6                                       // only the six newest Us glow: TradingView draws 100 curves at most
+                Drawing old = array.shift(drawings)
+                for p in old.glow
+                    polyline.delete(p)
+    s
+f_days(int candles) =>
+    float d = candles * timeframe.in_seconds() / 86400.0 * (syminfo.type == "crypto" ? 1.0 : 1.4)
+    d < 2 ? str.tostring(d * 24, "#") + " hours" : str.tostring(d, "#") + " days"
+if drawU != "Off" and firstBuy and not na(drawLowBar)
+    Shape s = f_draw_u(drawLowBar, drawLow, true, cUp)
+    if showDepth and s.left >= 30
+        label.new(bar_index - int(s.left / 2), s.base, f_days(s.left) + "  ·  " + str.tostring(100 * (s.arm / drawLow - 1), "#.#") + "% deep", style=label.style_label_up, color=color.new(cUp, 100), textcolor=color.new(cUp, 25), size=10, text_formatting=text.format_bold)
+if drawU == "BUY and EXIT ALL" and sellAll and not na(drawHighBar)
+    f_draw_u(drawHighBar, drawHigh, false, cDown)
+
+// ----------------------------------------------------------------- labels
+f_pct(float v) => na(v) ? "-" : (v > 0 ? "+" : "") + str.tostring(v, math.abs(v) >= 100 ? "#,###" : "0.0") + "%"
+f_px(float v) => na(v) ? "-" : v >= 1000 ? str.tostring(v, "#,###.##") : str.tostring(v, format.mintick)
+f_ago(int t) =>
+    float hours = na(t) ? na : math.max(0, timenow - t) / 3600000.0
+    na(hours) ? "-" : hours < 48 ? str.tostring(hours, "#") + "h" : str.tostring(hours / 24, "#") + "d"
+var array<string> logText = array.new<string>()
+var array<int> logTime = array.new<int>()
+var array<float> logPrice = array.new<float>()
+var array<int> logSide = array.new<int>()
+f_log(string t, int sideOf) =>
+    array.unshift(logText, t)
+    array.unshift(logTime, time_close)
+    array.unshift(logPrice, close)
+    array.unshift(logSide, sideOf)
+    if array.size(logText) > 5
+        array.pop(logText)
+        array.pop(logTime)
+        array.pop(logPrice)
+        array.pop(logSide)
+string sellText = sellAll ? "EXIT ALL" : "EXIT, " + str.tostring(partsIn) + "/3 left"
+string buyText = "BUY " + str.tostring(partsIn) + "/3"
+if sell
+    f_log(sellText, -1)
+    if showLabels
+        label.new(bar_index, high, sellAll and not na(tripResult) ? sellText + "\n" + (tripResult > 0 ? "TRADE WON " : "TRADE LOST ") + f_pct(tripResult) : sellText, yloc=yloc.abovebar, style=label.style_label_down, color=sellAll ? color.new(cBack, 0) : color.new(cDownDeep, 55), textcolor=sellAll ? f_side(nz(tripResult)) : color.white, size=sellAll ? 12 : 9, text_formatting=text.format_bold, tooltip="Closed, with the result of each part after costs: " + soldNames + "\nStill in: " + str.tostring(partsIn) + " of 3\nPrice: " + f_px(close) + (sellAll ? "\n\nTHE WHOLE TRADE " + (tripResult > 0 ? "WON " : "LOST ") + f_pct(tripResult) + "\nAverage of its parts after costs. The red U upside down marks the EXIT, on winning and on losing trades." : "") + "\n\nAn EXIT closes what was bought. It is not a short.")
+if buy
+    f_log(buyText, 1)
+    if showLabels
+        label.new(bar_index, low, buyText, yloc=yloc.belowbar, style=label.style_label_up, color=color.new(cUpDeep, partsIn == 3 ? 0 : partsIn == 2 ? 20 : 38), textcolor=color.white, size=partsIn == 3 ? 12 : 10, text_formatting=text.format_bold, tooltip="U-turn: " + boughtNames + "\nIn now: " + str.tostring(partsIn) + " of 3\nPrice: " + f_px(close) + "\nBottom of the U: " + f_px(drawLow) + " (" + f_pct(100 * (drawLow / close - 1)) + ")\n6H trend: " + (trendUp ? "UP" : "DOWN") + "\nVolume on this chart: " + str.tostring(volHere, "#.#") + "x")
+if showWeak and weakTurn
+    label.new(bar_index, low, "weak", yloc=yloc.belowbar, style=label.style_label_up, color=color.new(cSoft, 65), textcolor=cText, size=size.tiny, tooltip="BUY left out: " + weakNames + "\nThe part waits for its next U-turn.\nPrice: " + f_px(close))
+if showTrend and trendUpNow
+    label.new(bar_index, nz(slowLine, low), "TREND UP", yloc=yloc.price, style=label.style_label_up, color=color.new(cBlue, 30), textcolor=color.white, size=9, text_formatting=text.format_bold)
+if showTrend and trendDownNow
+    label.new(bar_index, nz(slowLine, high), "TREND DN", yloc=yloc.price, style=label.style_label_down, color=color.new(color.purple, 20), textcolor=color.white, size=9, text_formatting=text.format_bold)
+
+// ----------------------------------------------------------------- the six timeframes for the panel
+f_pick(int t, int now, int before) => not na(t) and time_close >= t ? now : before
+f_pickf(int t, float now, float before) => not na(t) and time_close >= t ? now : before
+[t1, c1, p1, r1, q1, s1, z1, x1, y1, l1, v1, a1, i1, b1] = request.security(syminfo.tickerid, "60", f_info(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[t2, c2, p2, r2, q2, s2, z2, x2, y2, l2, v2, a2, i2, b2] = request.security(syminfo.tickerid, "120", f_info(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[t4, c4, p4, r4, q4, s4, z4, x4, y4, l4, v4, a4, i4, b4] = request.security(syminfo.tickerid, "240", f_info(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[t6, c6, p6, r6, q6, s6, z6, x6, y6, l6, v6, a6, i6, b6] = request.security(syminfo.tickerid, "360", f_info(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[t9, c9, p9, r9, q9, s9, z9, x9, y9, l9, v9, a9, i9, b9] = request.security(syminfo.tickerid, "D", f_info(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+int k1 = f_pick(t1, c1, p1)
+int k2 = f_pick(t2, c2, p2)
+int k4 = f_pick(t4, c4, p4)
+int k6 = f_pick(t6, c6, p6)
+int k9 = f_pick(t9, c9, p9)
+int w2 = f_pick(t2, r2, q2)
+int checks = nz(k1) + nz(k2) + nz(k4) + nz(k6) + nz(k9) + (trendUp ? 1 : 0) + (dayUp ? 1 : 0) + (macdLine > macdSignal ? 1 : 0) + (rsi > 50 ? 1 : 0) + (close > vw ? 1 : 0) + (dPlus > dMinus ? 1 : 0) + (isCoin and btcUp ? 1 : 0)
+int allChecks = isCoin ? 12 : 11
+// how far the 2H line has come from its steepest fall to flat, where the U-turn can happen
+int built = int(math.round(100 * math.max(0.0, math.min(1.0, nz(b2)))))
+
+// ----------------------------------------------------------------- the turn that is building, and price tags on the right
+var line tagLine1 = na
+var line tagLine2 = na
+var label tag1 = na
+var label tag2 = na
+var label tagNow = na
+var label nextTag = na
+f_tag_line(line l, float y, color c) =>
+    line.delete(l)
+    na(y) ? na : line.new(bar_index, y, bar_index + 2, y, color=color.new(c, 30), style=line.style_dotted, width=1)
+f_tag(label l, float y, string t, color c, color tc, int s) =>
+    label.delete(l)
+    na(y) ? na : label.new(bar_index + 2, y, t, style=label.style_label_left, color=c, textcolor=tc, size=s, textalign=text.align_left, text_formatting=text.format_bold)
+if barstate.islast
+    while array.size(nextU) > 0
+        polyline.delete(array.pop(nextU))
+    label.delete(nextTag)
+    if showNext and drawU != "Off" and partsIn == 0 and not na(uLowBar) and close > uLow + 1.0 * atr and bar_index - uLowBar >= 4
+        Shape s = f_shape(uLowBar, uLow, true)
+        if s.left > 0
+            array<chart.point> pts = f_curve(s, 1.0)
+            array.push(nextU, polyline.new(pts, closed=true, line_color=color.new(cGold, 100), fill_color=color.new(cGold, 96), line_width=1))
+            array.push(nextU, polyline.new(pts, line_color=color.new(cGold, 25), line_style=line.style_dotted, line_width=2))
+            nextTag := label.new(bar_index - int(s.left / 2), s.base, "U building  " + str.tostring(built) + "%", style=label.style_label_up, color=color.new(cGold, 100), textcolor=cGoldText, size=11, text_formatting=text.format_bold, tooltip="No signal. The 2H line has come " + str.tostring(built) + "% of the way from its steepest fall to flat. A BUY also needs a rising candle with " + str.tostring(volTimes, "#.#") + "x volume.")
+    if showTags
+        bool isIn = partsIn > 0
+        float level = isIn ? drawLow : uLow
+        float buyTag = isIn and math.abs(close - avgPrice) > 1.5 * atr ? avgPrice : na
+        tagLine1 := f_tag_line(tagLine1, buyTag, cBlue)
+        tag1 := f_tag(tag1, buyTag, "BUY  " + f_px(avgPrice), color.new(cBlue, 78), dark ? cBlue : color.rgb(20, 85, 160), 10)
+        tagLine2 := f_tag_line(tagLine2, level, cGold)
+        tag2 := f_tag(tag2, level, (isIn ? "U bottom  " : "Low  ") + f_px(level) + "   " + f_pct(100 * (level / close - 1)), color.new(cGold, 82), cGoldText, 10)
+        tagNow := f_tag(tagNow, isIn ? close : na, f_pct(100 * (close / avgPrice - 1)) + "  ·  " + str.tostring(partsIn) + "/3 in", color.new(close >= avgPrice ? cUpDeep : cDownDeep, 5), color.white, 13)
+
+// ----------------------------------------------------------------- the panel: twelve narrow columns, joined into cards
+f_at(string p) => p == C_TR ? position.top_right : p == C_TL ? position.top_left : p == C_BR ? position.bottom_right : position.bottom_left
+int fs = textIn == "Tiny" ? 8 : textIn == "Small" ? 10 : textIn == "Normal" ? 12 : 15
+int fsBig = int(math.round(fs * 1.35))
+int fsKey = int(math.round(fs * 1.9))
+bool full = panelSize == P_FULL
+var table panel = table.new(f_at(panelAt), 12, 25, bgcolor=cBack, frame_color=color.new(cBlue, 70), frame_width=1, border_color=color.new(dark ? color.black : color.white, 60), border_width=1)
+f_join(int r, array<int> starts) =>
+    int n = array.size(starts)
+    for i = 0 to n - 1
+        int c1st = array.get(starts, i)
+        int cEnd = i == n - 1 ? 11 : array.get(starts, i + 1) - 1
+        if cEnd > c1st
+            table.merge_cells(panel, c1st, r, cEnd, r)
+f_c(int c, int r, string v, color x, color bg, int s, bool bold, string tip = "") =>
+    table.cell(panel, c, r, v, text_color=x, text_size=s, text_halign=text.align_center, bgcolor=bg, tooltip=tip, text_formatting=bold ? text.format_bold : text.format_none)
+f_l(int r, string v, string tip = "") => table.cell(panel, 0, r, v, text_color=cSoft, text_size=fs, text_halign=text.align_left, bgcolor=cBack, tooltip=tip)
+f_head(int r, string v, string tip = "") => table.cell(panel, 0, r, v, text_color=cSoft, text_size=fs, text_halign=text.align_left, bgcolor=cHead, tooltip=tip, text_formatting=text.format_bold)
+f_map(int c, string nm, int state, int ready, int since, float price, float slope, float vol, float adxv, float rsiv) =>
+    bool up = state == 1
+    float deg = math.todegrees(math.atan(10 * nz(slope)))
+    f_c(c, 7, nm, cText, cHead, fs, true)
+    f_c(c, 8, ready == 1 ? "◆ turning" : ready == -1 ? "◆ topping" : up ? "▲ UP" : "▼ DOWN", ready != 0 ? cGoldText : up ? cUpText : cDownText, f_heat(up ? 0.8 : -0.8), fs, true)
+    f_c(c, 9, (deg > 0 ? "+" : "") + str.tostring(deg, "#") + "°", cText, f_heat(deg / 45), fs, false)
+    f_c(c, 10, str.tostring(vol, "0.0") + "x", cText, color.new(cGold, 97 - 57 * math.min(1.0, vol / volTimes)), fs, vol >= volTimes)
+    f_c(c, 11, na(rsiv) ? "-" : str.tostring(rsiv, "#"), cText, f_heat((nz(rsiv, 50) - 50) / 25), fs, false)
+    f_c(c, 12, na(adxv) ? "-" : str.tostring(adxv, "#"), cText, color.new(cBlue, 97 - 47 * math.min(1.0, nz(adxv) / 45)), fs, false)
+    f_c(c, 13, na(price) ? "-" : f_pct(100 * (close / price - 1)), na(price) ? cSoft : f_side(close / price - 1), cBack, fs, false)
+f_chip(int c, int r, string nm, bool up, string tip) => f_c(c, r, nm + (up ? " ▲" : " ▼"), up ? cUpText : cDownText, f_heat(up ? 0.55 : -0.55), fs, false, tip)
+if barstate.isfirst and panelSize != P_OFF
+    f_join(0, array.from(0, 8))
+    f_join(1, array.from(0))
+    f_join(2, array.from(0, 4, 8))
+    f_join(3, array.from(0, 4, 8))
+    f_join(5, array.from(0))
+    f_join(6, array.from(0))
+    if full
+        for r = 7 to 13
+            f_join(r, array.from(0, 2, 4, 6, 8, 10))
+        for r = 14 to 17
+            f_join(r, array.from(0, 3, 5, 8, 10))
+        f_join(18, array.from(0))
+        f_join(19, array.from(0, 2, 4, 6, 8, 10))
+        f_join(20, array.from(0, 2, 4, 6, 8, 10))
+        f_join(21, array.from(0))
+        f_join(22, array.from(0, 3, 6, 9))
+        f_join(23, array.from(0, 3, 6, 9))
+if panelSize != P_OFF and barstate.islast
+    bool isIn = partsIn > 0
+    float level = isIn ? drawLow : uLow
+    string tipChecks = "How many checks point up now:\n1 to 5: the U-turn on 1H, 2H, 4H, 6H and 1D is UP\n6: the 6H EMA 50 is over the 6H EMA 200\n7: the daily EMA 50 is over the daily EMA 200\n8: MACD is over its signal line\n9: RSI is over 50\n10: the price is over VWAP\n11: buyers are stronger (+DI over -DI)" + (isCoin ? "\n12: Bitcoin is over its daily EMA 50" : "") + "\n\nMore green means more agreement. It is a picture of the market, not a signal: BUY and EXIT do not use this count."
+    string dots = (partsIn >= 1 ? "●" : "○") + " " + (partsIn >= 2 ? "●" : "○") + " " + (partsIn == 3 ? "●" : "○")
+    table.cell(panel, 0, 0, "TRIPLE U-TURN", text_color=cText, text_size=fsBig, text_halign=text.align_left, bgcolor=cHead, text_formatting=text.format_bold)
+    table.cell(panel, 8, 0, syminfo.ticker + "  " + (timeframe.isminutes ? (timeframe.multiplier >= 60 ? str.tostring(timeframe.multiplier / 60) + "H" : str.tostring(timeframe.multiplier) + "m") : timeframe.period), text_color=cSoft, text_size=fs, text_halign=text.align_right, bgcolor=cHead)
+    f_c(0, 1, (partsIn == 0 ? "OUT" : partsIn == 3 ? "ALL IN" : "IN") + "    " + dots + "    " + str.tostring(partsIn) + " of 3 parts", color.white, partsIn == 3 ? cUpDeep : isIn ? color.new(cUpDeep, 25) : cDownDeep, fsBig, true, "Each part is one third of the position.\nIN: at least one part has made its U-turn. ALL IN: all three. OUT: none.")
+    float gain = isIn ? 100 * (close / avgPrice - 1) : na
+    f_c(0, 2, isIn ? f_pct(gain) : str.tostring(built) + "%", isIn ? f_side(gain) : cGoldText, cBack, fsKey, true)
+    f_c(0, 3, isIn ? "profit now" : "U built", cSoft, cBack, fs, false, isIn ? "The price now against the average BUY price of the parts that are in, before costs." : "How far the 2H slow line has come from its steepest fall to flat. At 100% it is flat or rising. A BUY still needs a rising candle with high volume.")
+    f_c(4, 2, f_pct(100 * (level / close - 1)), cGoldText, cBack, fsKey, true)
+    f_c(4, 3, isIn ? "to the U bottom" : "to the low", cSoft, cBack, fs, false, isIn ? "How far the price is over the bottom of the U. Under the bottom the idea is wrong." : "How far the price is over the lowest price so far.")
+    f_c(8, 2, f_ago(isIn ? tripStart : outSince), cText, cBack, fsKey, true)
+    f_c(8, 3, isIn ? "in the trade" : "since EXIT ALL", cSoft, cBack, fs, false, isIn ? "Time since the first part bought." : "Time since the last part was closed.")
+    for k = 0 to 11
+        bool lit = k < math.round(12.0 * checks / allChecks)
+        color step = k < 6 ? color.from_gradient(k, 0, 6, cDown, cGold) : color.from_gradient(k, 5, 11, cGold, cUp)
+        f_c(k, 4, "  ", cText, color.new(step, lit ? 5 : 85), math.max(6, fs - 4), false, tipChecks)
+    f_c(0, 5, str.tostring(checks) + " of " + str.tostring(allChecks) + " checks point up", checks * 2 >= allChecks ? cUpText : cDownText, cBack, fs, true, tipChecks)
+    string next = ""
+    string need = str.tostring(volTimes, "#.#") + "x volume"
+    if not hasVolume
+        next := "This market has no volume data here: no signals"
+    else if partsIn == 3
+        next := "Next: EXIT when a line turns down with " + need
+    else if btcFilter and not btcUp
+        next := "BUYs wait: Bitcoin is under its daily EMA 50"
+    else if w2 == 1
+        next := "The 2H line has turned up: BUY comes with " + need
+    else if not isIn
+        next := nz(l2) <= -0.01 ? "The 2H line still falls: no U yet" : "No U yet"
+    else
+        next := "Next part: " + (not array.get(parts, 0).held ? name1 : not array.get(parts, 1).held ? name2 : name3) + " must turn up"
+    f_c(0, 6, next, cGoldText, cBack, fs, false, "What has to happen for the next signal.")
+    if full
+        f_head(7, "TREND MAP", "Five timeframes side by side. Green points up, red points down, a stronger color means a stronger reading. All green: the timeframes agree.")
+        f_l(8, "U-turn", "UP: the last turn on this timeframe was a U-turn upward. DOWN: it was a top.\nturning / topping: the line has turned, but the candle with high volume is still missing.")
+        f_l(9, "Slow line", "The angle of the EMA 200. Over 0 it rises, under 0 it falls. 45 degrees is a move of one average candle in ten candles. A U-turn needs this to come from under 0 back to 0.")
+        f_l(10, "Volume", "Volume of the candle against the average of the 20 candles before it. 1.0x is normal. A turn needs " + str.tostring(volTimes, "#.#") + "x or more.")
+        f_l(11, "RSI", "RSI 14. Over 50 the buyers lead, under 50 the sellers.")
+        f_l(12, "ADX", "ADX 14: how strong the move is, up or down. Many traders call it a trend over 25 and a sideways market under 20.")
+        f_l(13, "Since turn", "Change of the price since the last turn on this timeframe.")
+        f_map(2, "1H", k1, f_pick(t1, r1, q1), f_pick(t1, s1, z1), f_pickf(t1, x1, y1), l1, v1, a1, i1)
+        f_map(4, "2H", k2, w2, f_pick(t2, s2, z2), f_pickf(t2, x2, y2), l2, v2, a2, i2)
+        f_map(6, "4H", k4, f_pick(t4, r4, q4), f_pick(t4, s4, z4), f_pickf(t4, x4, y4), l4, v4, a4, i4)
+        f_map(8, "6H", k6, f_pick(t6, r6, q6), f_pick(t6, s6, z6), f_pickf(t6, x6, y6), l6, v6, a6, i6)
+        f_map(10, "1D", k9, f_pick(t9, r9, q9), f_pick(t9, s9, z9), f_pickf(t9, x9, y9), l9, v9, a9, i9)
+        f_head(14, "THREE PARTS", "Each row is one third of the position with its own timeframes.\nIN: bought. out: not bought. waits: it has turned up, but the Bitcoin filter still holds the BUY back.\nEMA 50 falls or ADX low: a U-turn now would be left out as weak.")
+        f_c(3, 14, "Now", cSoft, cHead, fs, false)
+        f_c(5, 14, "BUY at", cSoft, cHead, fs, false)
+        f_c(8, 14, "Since", cSoft, cHead, fs, false)
+        f_c(10, 14, "Profit", cSoft, cHead, fs, false)
+        for [k, p] in parts
+            int r = 15 + k
+            int fw = array.get(firmNow, k)
+            float g = p.held ? 100 * (close / p.price - 1) : na
+            f_l(r, k == 0 ? name1 : k == 1 ? name2 : name3)
+            f_c(3, r, p.held ? "IN" : p.waits ? "waits" : "out", p.held ? cUpText : p.waits ? cGoldText : cDownText, f_heat(p.held ? 0.7 : p.waits ? 0.0 : -0.5), fs, true)
+            f_c(5, r, p.held ? f_px(p.price) : weakOn and fw != 1 ? (fw == 0 ? "EMA 50 falls" : "ADX low") : "-", p.held ? cText : cSoft, cBack, fs, false)
+            f_c(8, r, p.held ? f_ago(p.since) : "-", cSoft, cBack, fs, false)
+            f_c(10, r, f_pct(g), na(g) ? cSoft : f_side(g), na(g) ? cBack : f_heat(g / 15), fs, true)
+        f_head(18, "CHECKS ON THIS CHART", "First row: checks that count in the bar at the top. Second row: more information about this chart. None of it changes the signals.")
+        f_chip(0, 19, "MACD", macdLine > macdSignal, "MACD 12 26 9 on this chart: over or under its signal line.")
+        f_chip(2, 19, "RSI " + str.tostring(rsi, "#"), rsi > 50, "RSI 14 on this chart: over or under 50.")
+        f_chip(4, 19, "VWAP", close > vw, "The price over or under the average traded price: of the day, on daily and larger charts of 20 candles.")
+        f_chip(6, 19, dPlus > dMinus ? "Buyers" : "Sellers", dPlus > dMinus, "Who is stronger on this chart: +DI against -DI, 14 candles.")
+        f_chip(8, 19, "6H", trendUp, "The 6H trend: EMA 50 over or under EMA 200.")
+        f_chip(10, 19, "Daily", dayUp, "The daily trend: EMA 50 over or under EMA 200.")
+        f_c(0, 20, candleFresh ? candleName : "no candle", candleFresh ? (candleSide == 1 ? cUpText : cDownText) : cSoft, cBack, fs, false, "The last reversal candle of the past 4 candles: hammer, star or engulfing.")
+        f_c(2, 20, "ADX " + str.tostring(adxHere, "#") + (adxUp ? " ↑" : " ↓"), cSoft, cBack, fs, false, "Strength of the move on this chart. Arrow up: it is getting stronger.")
+        f_c(4, 20, "Vol " + str.tostring(volHere, "0.0") + "x", volHere >= volTimes ? cGoldText : cSoft, cBack, fs, false, "Volume of this candle against the average of the 20 candles before it.")
+        f_c(6, 20, active ? "active" : "quiet", active ? cText : cGoldText, cBack, fs, false, "active: the candles are at least 80% of their usual size. quiet: they are smaller.")
+        f_c(8, 20, mode == M_MIX ? "slow buy" : mode == M_FAST ? "fast" : "normal", cSoft, cBack, fs, false, "The rules in use.\nslow buy: both timeframes of a part must turn up, one that turns down closes the part.\nnormal: 2H, 4H and 6H, each on its own.\nfast: 1H, 2H and 3H.")
+        if isCoin
+            f_chip(10, 20, "Bitcoin", btcUp, "Bitcoin over or under its daily EMA 50. Other coins buy only while it is over.")
+        else
+            f_c(10, 20, "", cSoft, cBack, fs, false)
+        float dist = math.max(close - level, syminfo.mintick)
+        float units = math.min(account * riskPct / 100.0 / dist, account / close)
+        f_head(21, "TRADE PLAN  ·  risk " + str.tostring(riskPct) + "% of " + str.tostring(account, "#,###"), "A position size for the account and the risk in the settings. Information, not advice.")
+        f_c(0, 22, f_px(isIn ? avgPrice : close), cText, cBack, fsBig, true)
+        f_c(0, 23, isIn ? "average BUY" : "price", cSoft, cBack, fs, false, isIn ? "Average BUY price of the parts that are in." : "The price now.")
+        f_c(3, 22, f_px(level), cGoldText, cBack, fsBig, true)
+        f_c(3, 23, isIn ? "U bottom" : "low", cSoft, cBack, fs, false, isIn ? "The lowest price of the U. Under it the idea is wrong." : "The lowest price so far.")
+        f_c(6, 22, str.tostring(units, units >= 100 ? "#,###" : "#.####"), cText, cBack, fsBig, true)
+        f_c(6, 23, "size, " + str.tostring(100 * units * close / account, "#") + "% of it", cSoft, cBack, fs, false, "Units to buy at the price now, so that a fall to the U bottom costs the risk you set. Never more than the whole account.")
+        f_c(9, 22, str.tostring(100 * atr / close * math.sqrt(math.max(1.0, 86400.0 / timeframe.in_seconds())), "0.0") + "%", cText, cBack, fsBig, true)
+        f_c(9, 23, stopOn and isIn ? "stop " + f_px(safety) : "daily range", stopOn and isIn ? cDownText : cSoft, cBack, fs, false, "The number above is the average move of one day, in %.")
+
+// ----------------------------------------------------------------- the curves of the track record
+var array<int> curveTime = array.new<int>()
+var array<float> curveOwn = array.new<float>()
+var array<float> curveHold = array.new<float>()
+if recordRuns
+    int gap = int(math.max(timeframe.in_seconds() * 1000, (timenow - rec.start) / 1500))
+    if array.size(curveTime) == 0 or time_close - array.last(curveTime) >= gap or barstate.islastconfirmedhistory
+        if array.size(curveTime) == 0 or time_close > array.last(curveTime)
+            array.push(curveTime, time_close)
+            array.push(curveOwn, account * equity)
+            array.push(curveHold, account * close / rec.first)
+
+// ----------------------------------------------------------------- the track record card
+var table board = table.new(f_at(recordAt), 3, 18, border_color=color.new(dark ? color.black : color.white, 60), border_width=1)
+f_b(int c, int r, string v, color x, int s, bool bold, string tip = "") =>
+    table.cell(board, c, r, v, text_color=x, text_size=s, tooltip=tip, text_halign=c == 0 ? text.align_left : text.align_right, bgcolor=cBack, text_formatting=bold ? text.format_bold : text.format_none)
+f_rec(int r, string nm, string a, color ca, string b, color cb, string tip = "") =>
+    f_b(0, r, nm, cSoft, fs, false, tip)
+    f_b(1, r, a, ca, fs, true)
+    f_b(2, r, b, cb, fs, false)
+// a small curve made of text
+f_spark(array<float> v, int points) =>
+    string t = ""
+    int n = array.size(v)
+    if n >= points
+        float lo = math.log(array.min(v))
+        float hi = math.log(array.max(v))
+        for i = 0 to points - 1
+            float x = math.log(array.get(v, int(math.round(i * (n - 1) / (points - 1.0)))))
+            t += str.substring("▁▂▃▄▅▆▇█", math.min(7, int(8 * (x - lo) / math.max(hi - lo, 1e-9))), math.min(7, int(8 * (x - lo) / math.max(hi - lo, 1e-9))) + 1)
+    t
+if recordOn and panelSize == P_FULL and barstate.isfirst
+    table.merge_cells(board, 1, 2, 2, 2)
+    table.merge_cells(board, 1, 3, 2, 3)
+if recordOn and panelSize == P_FULL and barstate.islast and not na(rec.first) and rec.bars > 1
+    float yrs = math.max((time_close - rec.start) / 31557600000.0, 0.01)
+    float total = 100 * (equity - 1)
+    float held = 100 * (close / rec.first - 1)
+    float yearly = equity > 0 ? 100 * (math.pow(equity, 1 / yrs) - 1) : na
+    float heldYear = 100 * (math.pow(close / rec.first, 1 / yrs) - 1)
+    float used = 100 * rec.inside / rec.bars
+    f_b(0, 0, "Since " + str.format_time(rec.start, "MMM yyyy"), cSoft, fs, false, "The signals on the candles of this chart: a third of the account in each part, long only, after the cost in the settings. Buy and hold: bought once on the first day.")
+    f_b(1, 0, "U-TURN", cText, fs, true)
+    f_b(2, 0, "BUY & HOLD", cSoft, fs, true)
+    f_b(0, 1, "Total, after costs", cSoft, fs, false, "Growth of the whole account since the start.")
+    f_b(1, 1, f_pct(total), f_side(total), fsKey, true)
+    f_b(2, 1, f_pct(held), cText, fsBig, true)
+    f_b(0, 2, "U-turn", cSoft, fs, false)
+    f_b(1, 2, f_spark(curveOwn, 28), cUpText, fs, false)
+    f_b(0, 3, "Buy & hold", cSoft, fs, false)
+    f_b(1, 3, f_spark(curveHold, 28), cSoft, fs, false)
+    f_rec(4, "A year", f_pct(yearly), f_side(yearly), f_pct(heldYear), cText, "The same growth as an average per year.")
+    f_rec(5, "Worst fall", "-" + str.tostring(100 * rec.fall, "#") + "%", cGoldText, "-" + str.tostring(100 * rec.holdFall, "#") + "%", cGoldText, "The deepest fall from a high, at closing prices. Ask yourself if you could sit through it.")
+    f_rec(6, "Money in use", str.tostring(used, "#") + "%", cText, "100%", cText, "How much of the account was in the market on average. The rest was free.")
+    f_rec(7, "ROI on it, a year", used > 0 ? f_pct(100 * yearly / used) : "-", f_side(yearly), f_pct(heldYear), cText, "The growth a year divided by the money in use.")
+    f_rec(8, "Closed parts, won", str.tostring(rec.trades) + ", " + (rec.trades > 0 ? str.tostring(100.0 * rec.won / rec.trades, "#") + "%" : "-"), cText, weakOn ? str.tostring(rec.left) + " left out" : "", cSoft, "Closed parts and how many of them won. Most lose: a few large winners pay for the many small losses. Left out: weak turns that were not bought.")
+    f_rec(9, "Average, best, worst", rec.trades > 0 ? f_pct(100 * rec.total / rec.trades) : "-", f_side(rec.total), rec.trades > 0 ? f_pct(100 * rec.best) + "  " + f_pct(100 * rec.worst) : "-", cText, "Result of one closed part, after costs: the average, the best and the worst.")
+    if array.size(logText) > 0
+        f_rec(10, "LAST SIGNALS", "Price", cSoft, "Since then", cSoft, "The last five signals, the price at the signal and the move of the price since then. After an EXIT a minus is good.")
+        for i = 0 to array.size(logText) - 1
+            int sideOf = array.get(logSide, i)
+            float since = 100 * (close / array.get(logPrice, i) - 1)
+            f_b(0, 11 + i, str.format_time(array.get(logTime, i), "d MMM") + "  " + array.get(logText, i), sideOf == 1 ? cUpText : cDownText, fs, true)
+            f_b(1, 11 + i, f_px(array.get(logPrice, i)), cText, fs, false)
+            f_b(2, 11 + i, f_pct(since), cSoft, fs, false)
+    if recordAt == C_BL
+        table.cell(board, 0, 17, " ", height=5, text_size=fs)        // room for the logo in the corner
+
+// ----------------------------------------------------------------- alerts
+f_alert(string signal) =>
+    alert(webhook ? '{"signal":"' + signal + '","symbol":"' + syminfo.ticker + '","timeframe":"' + timeframe.period + '","price":' + str.tostring(close) + ',"parts":' + str.tostring(partsIn) + ',"u_bottom":' + (na(drawLow) ? "null" : str.tostring(drawLow)) + '}' : signal + "  " + syminfo.ticker + " at " + f_px(close) + ", " + str.tostring(partsIn) + " of 3 parts in", alert.freq_once_per_bar_close)
+if buy
+    f_alert(buyText)
+if sell
+    f_alert(sellText)
+if safetyHit
+    f_alert("SAFETY STOP reached")
+if showTrend and (trendUpNow or trendDownNow)
+    f_alert(trendUpNow ? "TREND UP" : "TREND DN")
+if showEarly and (earlyBuy or earlySell)
+    f_alert(earlyBuy ? "2H line turned up, volume missing" : "2H line turned down, volume missing")
+alertcondition(buy, "BUY (any part)", "U-TURN BUY {{ticker}} at {{close}}")
+alertcondition(buy and partsIn == 3, "BUY 3/3", "U-TURN BUY 3/3 {{ticker}} at {{close}}")
+alertcondition(sell, "EXIT (any part)", "U-TURN EXIT {{ticker}} at {{close}}")
+alertcondition(sellAll, "EXIT ALL", "U-TURN EXIT ALL {{ticker}} at {{close}}")
+alertcondition(trendUpNow, "TREND UP", "TREND UP {{ticker}} at {{close}}")
+alertcondition(trendDownNow, "TREND DN", "TREND DN {{ticker}} at {{close}}")
+alertcondition(safetyHit, "Safety stop reached", "Safety stop reached: {{ticker}} at {{close}}")
+alertcondition(weakTurn, "Weak turn left out", "Weak turn, BUY left out: {{ticker}} at {{close}}")
+alertcondition(earlyBuy, "2H line turned up", "2H line turned up, volume missing: {{ticker}} at {{close}}")
+alertcondition(earlySell, "2H line turned down", "2H line turned down, volume missing: {{ticker}} at {{close}}")
+
+// ----------------------------------------------------------------- values for the data window
+plot(partsIn, "Parts in", display=display.data_window)
+plot(array.get(parts, 0).held ? 1 : 0, "First part", display=display.data_window)
+plot(array.get(parts, 1).held ? 1 : 0, "Second part", display=display.data_window)
+plot(array.get(parts, 2).held ? 1 : 0, "Third part", display=display.data_window)
+plot(equity, "Track record", display=display.data_window)
+plot(checks, "Checks up", display=display.data_window)
+plot(rec.left, "BUYs left out", display=display.data_window)
+plot(rec.trades, "Closed parts", display=display.data_window)

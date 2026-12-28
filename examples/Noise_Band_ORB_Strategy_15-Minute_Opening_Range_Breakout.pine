@@ -1,0 +1,226 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+// Noise Band ORB Strategy v1: the 15-minute opening range breakout for MNQ and NQ, with the noise band as a filter.
+// TRADING BY HAND: use a standard 15-MINUTE chart of MNQ1! or NQ1!, and close the trade yourself at 3:55 PM New York. A
+// 15-minute candle can't close a trade at 3:55, so the results on this chart use the 4:00 PM price. A reminder alert goes out at 3:45.
+// USING A BOT: use a 5-MINUTE chart. It reads 15-minute closes by itself and closes at 3:55 PM. Don't also close by hand, or
+// the bot's closing order could open a new trade the other way.
+//
+//   1  Mark the high and low from 9:30 to 9:45 (New York).
+//   2  BUY when a 15-minute candle closes above the range high AND above the upper noise band.
+//      SELL when one closes below the range low AND below the lower noise band. Enter at the next open.
+//   3  Stop: the other side of the range. Target: 1.75 x the risk. Out at 3:55 PM.
+//   4  One buy and one sell a day at most, one trade at a time. The last signal is at 3:00 PM.
+//
+// Noise band: for each time of day, the average distance from the 9:30 open over the last 14 full sessions, added to the
+// higher (or taken off the lower) of today's open and yesterday's close.
+//
+// Costs: 1 tick of slippage on market fills and $0.94 a side for one MNQ. On NQ, set $2.25 a side in Properties.
+// Method reference: "Beat the Market" by Zarattini, Aziz and Barbon. This Pine code implements the opening-range test.
+
+strategy("Noise Band ORB Strategy: 15-Minute Opening Range Breakout", shorttitle = "Noise Band ORB", overlay = true, initial_capital = 50000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0, commission_type = strategy.commission.cash_per_contract, commission_value = 0.94, slippage = 1, backtest_fill_limits_assumption = 1, process_orders_on_close = false, calc_on_every_tick = false, margin_long = 8, margin_short = 8, max_labels_count = 500)
+
+// ─── Inputs ───────────────────────────────────────────────────────────────────────────────
+tz = "America/New_York"
+useBand    = input.bool(true, "Use the noise band filter", group = "Strategy", tooltip = "Turn off to test 15-minute closing breakouts with the same order rules and no noise-band filter.", display = display.none)
+qtyIn      = input.int(1, "Contracts", minval = 1, group = "Strategy", tooltip = "The test behind this used 1 MNQ. More contracts means bigger drops.", display = display.none)
+extraRoll  = input.string("", "Extra contract-change dates (YYYYMMDD, comma separated)", group = "Strategy", tooltip = "The first day on a new contract is skipped, because yesterday's close was the old contract. Dates through Dec 2027 are built in. Add new ones here.", display = display.none)
+extraEarly = input.string("", "Extra early-close dates (YYYYMMDD, comma separated)", group = "Strategy", tooltip = "On days the market closes at 1:00 or 1:15 PM, trades close at 1:00 PM. Dates through Dec 2027 are built in. Add new ones here.", display = display.none)
+showBands  = input.bool(true, "Show the noise band", group = "Display", display = display.none)
+showRange  = input.bool(true, "Show the opening range", group = "Display", display = display.none)
+showSkip   = input.bool(true, "Mark breakouts the band skipped", group = "Display", display = display.none)
+showTable  = input.bool(true, "Show the panel", group = "Display", display = display.none)
+
+// ─── Fixed rules (changing them is not the tested strategy) ────────────────────────────────
+TARGET_R = 1.75
+MIN_TGT  = 10.0                              // skip when the target is under 10 points
+LOOK     = 14                                // full sessions in the band
+NSLOT    = 26                                // 15-minute candles 9:30 ... 15:45
+LAST     = 900                               // last signal at 15:00
+OUT      = 955                               // out at 15:55
+
+BASE   = color.rgb(20, 26, 35)
+HEAD   = color.rgb(30, 39, 51)
+FRAME  = color.rgb(55, 67, 80)
+MUTED  = color.rgb(177, 188, 200)
+GREEN  = color.rgb(37, 172, 132)
+RED    = color.rgb(224, 95, 105)
+BANDC  = color.rgb(96, 165, 250)
+RANGEC = color.rgb(230, 160, 40)
+
+// ─── Clock ────────────────────────────────────────────────────────────────────────────────
+step   = timeframe.isminutes ? timeframe.multiplier : 0
+tfOK   = (step == 1 or step == 5 or step == 15) and chart.is_standard and (syminfo.root == "NQ" or syminfo.root == "MNQ")
+mod    = hour(time, tz) * 60 + minute(time, tz)
+endM   = mod + step
+slot   = mod >= 570 and mod < 960 ? int((mod - 570) / 15) : -1
+newDay = dayofmonth(time, tz) != dayofmonth(time[1], tz)
+dateNY = year(time, tz) * 10000 + month(time, tz) * 100 + dayofmonth(time, tz)
+inList(string list, string more) => str.contains(list + str.replace_all(more, " ", "") + ",", "," + str.tostring(dateNY) + ",")
+string ROLLS = ",20190619,20190916,20191216,20200316,20200617,20200916,20201214,20210317,20210614,20210913,20211213,20220316,20220615,20220914,20221214,20230315,20230614,20230913,20231214,20240313,20240619,20240918,20241219,20250320,20250618,20250918,20251218,20260319,20260617,20260917,20261215,20270316,20270614,20270914,20271214,"
+string EARLY = ",20190527,20190703,20190704,20190902,20191128,20191129,20191224,20200120,20200217,20200525,20200703,20200907,20201126,20201127,20201224,20210118,20210215,20210531,20210705,20210906,20211125,20211126,20220117,20220221,20220530,20220620,20220704,20220905,20221124,20221125,20230116,20230220,20230529,20230619,20230703,20230704,20230904,20231123,20231124,20240115,20240219,20240527,20240619,20240703,20240704,20240902,20241128,20241129,20241224,20250120,20250217,20250526,20250619,20250703,20250704,20250901,20251127,20251128,20251224,20260119,20260216,20260525,20260619,20260703,20260907,20261126,20261127,20261224,20270118,20270215,20270531,20270618,20270705,20270906,20271125,20271126,"
+string HALTS = ",20200309,20200312,20200316,"       // trading halts during the opening range
+rollDay  = useBand and inList(ROLLS, extraRoll)
+earlyDay = inList(EARLY, extraEarly)
+haltDay  = inList(HALTS, "")
+outM     = earlyDay ? 780 : OUT
+
+// ─── State ────────────────────────────────────────────────────────────────────────────────
+var array<float> hist  = array.new<float>()           // 26 moves per full session, oldest first
+var array<float> today = array.new<float>(NSLOT, na)
+var array<float> sig   = array.new<float>(NSLOT, na)
+var float o     = na                                  // today's 9:30 open
+var float pc    = na                                  // yesterday's last regular-hours close
+var float sessC = na
+var float rHi   = na
+var float rLo   = na
+var bool  doneL = false
+var bool  doneS = false
+var bool  skipL = false
+var bool  skipS = false
+var float stopP = na
+var float tgtP  = na
+
+if newDay
+    if not na(o)
+        pc := sessC
+        bool full = true
+        for v in today
+            if na(v)
+                full := false
+        if full                                       // half days don't count toward the 14
+            for v in today
+                array.push(hist, v)
+            while array.size(hist) > LOOK * NSLOT
+                array.shift(hist)
+    o := na
+    sessC := na
+    rHi := na
+    rLo := na
+    array.fill(today, na)
+    doneL := false
+    doneS := false
+    skipL := false
+    skipS := false
+if tfOK and mod == 570
+    o := open
+    bandReady = array.size(hist) >= LOOK * NSLOT
+    for k = 0 to NSLOT - 1
+        float s = 0.0
+        if bandReady
+            for d = 0 to LOOK - 1
+                s += array.get(hist, d * NSLOT + k)
+        array.set(sig, k, bandReady ? s / LOOK : na)
+if tfOK and mod >= 570 and mod < 585 and not na(o)
+    rHi := na(rHi) ? high : math.max(rHi, high)
+    rLo := na(rLo) ? low : math.min(rLo, low)
+if tfOK and slot >= 0 and not na(o)
+    array.set(today, slot, math.abs(close / o - 1))
+    sessC := close
+
+bandAt(int k, int dir) =>
+    bool ok = k >= 0 and k < NSLOT and not na(o) and not na(pc)
+    float sg = ok ? array.get(sig, k) : na
+    ok ? (dir == 1 ? math.max(o, pc) * (1 + sg) : math.min(o, pc) * (1 - sg)) : na
+ub = bandAt(slot, 1)
+lb = bandAt(slot, -1)
+
+// ─── Trades ───────────────────────────────────────────────────────────────────────────────
+pos = strategy.position_size
+if pos != 0
+    ent = strategy.position_avg_price
+    tgtP := math.round_to_mintick(ent + TARGET_R * (ent - stopP))      // the real fill sets the target
+    strategy.exit(pos > 0 ? "Long exit" : "Short exit", pos > 0 ? "Long" : "Short", stop = stopP, limit = tgtP, comment_loss = "Stop", comment_profit = "Target")
+    if endM >= 960 or newDay or mod < 570 or earlyDay and endM >= outM
+        strategy.close_all(comment = "Market close", immediately = true)
+    else if endM >= outM                               // fills at the next open: 3:55 PM
+        strategy.close_all(comment = "3:55 PM")
+
+// On a 15-minute chart, trigger the reminder at 3:45 PM New York (12:45 PM on early-close days).
+if tfOK and step == 15 and pos != 0 and endM == (earlyDay ? 765 : 945)
+    alert(syminfo.ticker + " NOISE BAND ORB · STILL IN A TRADE · CLOSE IT YOURSELF BY " + (earlyDay ? "1:00 PM" : "3:55 PM") + " NEW YORK", alert.freq_once_per_bar_close)
+
+bool buySig  = false
+bool sellSig = false
+bool skipSig = false
+if tfOK and pos == 0 and not na(rHi) and rHi > rLo and endM % 15 == 0 and mod >= 585 and endM <= (earlyDay ? 765 : LAST) and not rollDay and not haltDay
+    brk   = close > rHi ? 1 : close < rLo ? -1 : 0
+    bool open1 = brk == 1 ? not doneL : brk == -1 ? not doneS : false
+    bool pass  = not useBand or (brk == 1 ? close > ub : brk == -1 ? close < lb : false)
+    risk  = brk == 1 ? close - rLo : brk == -1 ? rHi - close : 0.0
+    if open1 and pass and TARGET_R * risk >= MIN_TGT
+        stopP := brk == 1 ? rLo : rHi
+        tgtP  := math.round_to_mintick(close + brk * TARGET_R * risk)
+        msg = syminfo.ticker + " NOISE BAND ORB · " + (brk == 1 ? "BUY " : "SELL ") + str.tostring(qtyIn) + " NOW · STOP " + str.tostring(stopP, format.mintick) + " · TARGET ABOUT " + str.tostring(tgtP, format.mintick)
+        if brk == 1
+            doneL := true
+            buySig := true
+            strategy.entry("Long", strategy.long, qty = qtyIn, comment = "Buy", alert_message = msg)
+            strategy.exit("Long exit", "Long", stop = stopP, limit = tgtP, comment_loss = "Stop", comment_profit = "Target")
+        else
+            doneS := true
+            sellSig := true
+            strategy.entry("Short", strategy.short, qty = qtyIn, comment = "Sell", alert_message = msg)
+            strategy.exit("Short exit", "Short", stop = stopP, limit = tgtP, comment_loss = "Stop", comment_profit = "Target")
+    else if open1 and not pass and not na(ub) and not (brk == 1 ? skipL : skipS)
+        skipL := skipL or brk == 1
+        skipS := skipS or brk == -1
+        skipSig := true
+
+if skipSig and showSkip
+    label.new(bar_index, close, "SKIP", yloc = close > rHi ? yloc.abovebar : yloc.belowbar, style = label.style_none, textcolor = color.gray, size = size.small, tooltip = "It closed outside the range but still inside the noise band, so the filter skips it.")
+
+// ─── Plots ────────────────────────────────────────────────────────────────────────────────
+inDay = tfOK and slot >= 0
+inPos = pos != 0
+pU = plot(showBands and inDay ? ub : na, "Upper noise band", color = BANDC, style = plot.style_linebr, linewidth = 2, display = display.all - display.status_line)
+pL = plot(showBands and inDay ? lb : na, "Lower noise band", color = BANDC, style = plot.style_linebr, linewidth = 2, display = display.all - display.status_line)
+fill(pU, pL, color = showBands and inDay ? color.new(BANDC, 92) : na, title = "Inside the noise band")
+plot(showRange and inDay ? rHi : na, "Range high", color = RANGEC, style = plot.style_linebr, linewidth = 2, display = display.all - display.status_line)
+plot(showRange and inDay ? rLo : na, "Range low", color = RANGEC, style = plot.style_linebr, linewidth = 2, display = display.all - display.status_line)
+pE = plot(inPos ? strategy.position_avg_price : na, "Entry", color = MUTED, style = plot.style_linebr, display = display.all - display.status_line)
+pT = plot(inPos ? tgtP : na, "Target", color = GREEN, style = plot.style_linebr, display = display.all - display.status_line)
+pS = plot(inPos ? stopP : na, "Stop", color = RED, style = plot.style_linebr, display = display.all - display.status_line)
+fill(pE, pT, color = inPos ? color.new(GREEN, 85) : na, title = "Target zone")
+fill(pE, pS, color = inPos ? color.new(RED, 85) : na, title = "Risk zone")
+
+// ─── Panel: what to do now ────────────────────────────────────────────────────────────────
+var table tb = table.new(position.top_right, 2, 4, bgcolor = BASE, frame_color = FRAME, frame_width = 1)
+row(int n, string name, string txt, color txtC, color bg) =>
+    table.cell(tb, 0, n, name, text_color = bg == BASE ? MUTED : color.white, bgcolor = bg, text_size = size.normal, text_halign = text.align_left)
+    table.cell(tb, 1, n, txt, text_color = txtC, bgcolor = bg, text_size = size.normal, text_halign = text.align_right)
+fmtP(float x) => str.tostring(x, format.mintick)
+if showTable and (barstate.islast or barstate.islastconfirmedhistory)      // the second one shows it right away while the market is open
+    table.clear(tb, 0, 0, 1, 3)
+    NAME = useBand ? "NOISE BAND ORB" : "15-MIN ORB · NO BAND"
+    nk  = int((endM - 570) / 15)                       // the next candle's band: this one has already closed
+    nUb = useBand ? bandAt(nk, 1) : rHi
+    nLb = useBand ? bandAt(nk, -1) : rLo
+    if not tfOK
+        row(0, NAME, "USE A 1-, 5- OR 15-MINUTE MNQ OR NQ CHART", RED, HEAD)
+    else if pos != 0
+        row(0, NAME, pos > 0 ? "LONG" : "SHORT", pos > 0 ? GREEN : RED, HEAD)
+        row(1, "TARGET", fmtP(tgtP), GREEN, BASE)
+        row(2, "YOUR STOP", fmtP(stopP), RED, BASE)
+        row(3, step == 15 ? "CLOSE IT YOURSELF BY" : "CLOSE BY", earlyDay ? "1:00 PM NY" : "3:55 PM NY", color.white, BASE)
+    else if buySig or sellSig
+        row(0, NAME, buySig ? "BUY NOW" : "SELL NOW", buySig ? GREEN : RED, HEAD)
+        row(1, "TARGET ABOUT", fmtP(tgtP), GREEN, BASE)
+        row(2, "YOUR STOP", fmtP(stopP), RED, BASE)
+    else if rollDay or haltDay
+        row(0, NAME, "SKIP TODAY", RED, HEAD)
+        row(1, "WHY", rollDay ? "NEW CONTRACT, FIRST DAY" : "TRADING HALT", color.white, BASE)
+    else if slot == 0 and endM < 585
+        row(0, NAME, "MARKING THE RANGE", color.white, HEAD)
+        row(1, "READY AT", "9:45 AM NY", color.white, BASE)
+    else if slot < 0 or endM >= LAST or doneL and doneS
+        row(0, NAME, slot >= 0 or mod >= 960 ? "DONE FOR TODAY" : "NOT OPEN YET", MUTED, HEAD)
+        row(1, "RANGE STARTS", "9:30 AM NY", color.white, BASE)
+    else if useBand and na(nUb)
+        row(0, NAME, "NO SIGNALS NOW", RED, HEAD)
+        row(1, "WHY", "NEEDS 14 FULL DAYS ON THE CHART", color.white, BASE)
+    else
+        row(0, NAME, "WAITING", color.white, HEAD)
+        row(1, "BUY: 15-MIN CLOSE ABOVE", doneL ? "DONE TODAY" : fmtP(math.max(rHi, nUb)), doneL ? MUTED : GREEN, BASE)
+        row(2, "SELL: 15-MIN CLOSE BELOW", doneS ? "DONE TODAY" : fmtP(math.min(rLo, nLb)), doneS ? MUTED : RED, BASE)
+        row(3, "LAST SIGNAL", "3:00 PM NY", color.white, BASE)

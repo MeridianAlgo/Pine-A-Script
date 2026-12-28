@@ -1,0 +1,984 @@
+//@version=6
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © ProEA
+//
+// Penumbra: one event with three names, what price did after it, and how that compares with every third candle.
+// Traders call it a liquidity sweep, a double top or bottom, or a Wyckoff spring or upthrust. This script reads all
+// three as one event: price comes back to a swing level, turns there, and breaks the last smaller swing on the way out.
+// How far it went beyond the level, and whether the level is the edge of a range, decides the name.
+//
+//   1. LEVEL        a confirmed swing high or low that price then leaves alone until at least two swing lengths have passed
+//   2. REACHED      price comes within the touch distance of it, or goes beyond it. If a level further out is reached
+//                   while the event is open, the event moves to that one
+//   3. CLOSED BACK  a close on the near side again. Too many closes beyond it in a row and the event is dropped
+//   4. BREAK        a close through the last smaller swing that was confirmed when the level was reached, at most 40
+//                   candles after it was reached. The setup is known at this close and not earlier; its name and lines
+//                   are then drawn back to the candles they belong to
+//
+// The trail runs on its own, with or without a setup, and is measured on the same smaller swings. Of the pullbacks the
+// move survived, half were shallower than the thin line and 9 in 10 shallower than the thick one. Pullbacks that became
+// a reversal are not in that count, so it is not the chance that the line holds.
+//
+// The fan shows where price stood after this chart's earlier setups, candle by candle, in ATR: the middle 10% of them
+// in the strongest band, the middle 80% inside the outer edge, smoothed over up to 11 candles.
+//
+// The count. 1R is the distance from the break's close to just beyond the turning point. Which came first, +1R or that
+// point? A candle that did both counts as the point. The baseline asks the same of a long and a short started on every
+// third candle, whatever the chart is doing, with risks lent by the setups: that is "any entry". All are followed
+// for the same number of candles. Where neither came in that time the entry is left out, for setups and baseline alike,
+// because setups don't come at average moments. The verdict is about +1R only and asks for three standard errors
+// (Wilson), because it is read again on every candle and on every chart. Tested on 9,000 series with no effect in them,
+// default settings, up to 10,000 candles each: it claimed a gap on 2 in 1,000 at the last candle, and on 12 in 1,000 at
+// some candle on the way. Trying many settings raises that: of 48, at least one did at the last candle on 3 in 100 series.
+// No costs, no fills, no position: a count of what price did on the candles that are loaded.
+//
+// Setups, levels and the trail change on closed candles only. On the last candle the "now" mark, the candle colour, the
+// curtain's price side, an unfinished path, the choice of the nearest levels and, without a setup, the card's corner follow the live price.
+indicator("Penumbra: Liquidity Sweep, Spring & Double Top [ProEA]", "Penumbra", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200, max_polylines_count = 100, calc_bars_count = 10000, behind_chart = false)
+
+// ---------- settings ----------
+
+string G1 = "Model"
+string G2 = "On the chart"
+string G3 = "Look"
+
+int    levLen     = input.int(5, "Swing length for levels", minval = 3, maxval = 50, group = G1, tooltip = "Candles on each side of a swing high or low before it counts as a level. A level can be reached from twice this many candles after the swing.")
+int    innLen     = input.int(2, "Swing length for the break", minval = 1, maxval = 20, group = G1, tooltip = "Candles on each side of the smaller swings. The last one confirmed before the level was reached is the line a candle has to close through. The pullbacks are measured on these swings too.")
+float  equalAtr   = input.float(0.20, "Touch distance, ATR", minval = 0.0, maxval = 1.0, step = 0.05, group = G1, tooltip = "How near price has to come to a level to count as reaching it. A turn no further than this beyond the level is named a double top or bottom, a deeper one a sweep. At the edge of a range, any turn beyond the level is an upthrust or a spring.")
+int    acceptBars = input.int(3, "Closes allowed beyond the level", minval = 1, maxval = 20, group = G1, tooltip = "In a row. One more and the setup is dropped: price has settled on the other side.")
+int    follow     = input.int(40, "Candles to follow each setup", minval = 10, maxval = 100, group = G1, tooltip = "Also the length of the fan. A longer fan needs a wider right margin.")
+
+bool   showTrail  = input.bool(true, "Trail", group = G2, tooltip = "It follows price at a distance measured on this chart's own pullbacks. Of the pullbacks the move survived, half were shallower than the thin line and 9 in 10 shallower than the thick one. It changes side when a candle closes beyond the thick line. It runs on its own, with or without a setup.")
+bool   showColour = input.bool(true, "Colour the candles", group = G2, tooltip = "Full colour: the candle goes with the trail. Pale: it goes against it.")
+bool   showFan    = input.bool(true, "Fan and R levels", group = G2, tooltip = "Fan: where price stood after this chart's earlier setups. R levels: 1, 2 and 3 times the distance from the break's close to just beyond the turning point; +3R is drawn once +1R is reached. How many earlier setups got there first, and how often any entry does, is in the tooltip of each price.\nAll of it is drawn to the right of price. Set the chart's right margin to about 60 candles (chart settings, Canvas, Margins), or most of it stays off screen.")
+bool   showLevels = input.bool(true, "Untouched swing levels", group = G2, tooltip = "The two nearest on each side. PDH or PDL: the level is within the touch distance of the high or low of the day before.")
+int    keep       = input.int(6, "Earlier setups shown", minval = 0, maxval = 15, group = G2)
+bool   showOld    = input.bool(false, "Keep the last finished fan", group = G2, tooltip = "Its outer edges stay where they were drawn, so you can see whether price ended inside.")
+bool   showCard   = input.bool(true, "Summary card", group = G2)
+
+string roomRight  = input.string("10 candles", "Empty candles at the right", options = ["10 candles", "60 candles"], group = G3, tooltip = "With 10 every price stands within the ten candles a fresh chart leaves free, and the fan runs on past the edge. With 60 the whole fan is in the picture: set the right margin to 60 in the chart's settings.")
+string palette    = input.string("Aurora", "Palette", options = ["Aurora", "Citrine and iris", "Glacier and copper", "Pearl and orchid", "Classic"], group = G3, tooltip = "Each palette has a set for dark charts and one for light charts. The script reads the chart's background and uses the set that fits.")
+string textSize   = input.string("Normal", "Text size", options = ["Small", "Normal", "Large"], group = G3)
+string cardPlace  = input.string("Automatic", "Card position", options = ["Automatic", "Top right", "Middle left", "Bottom right", "Bottom left"], group = G3, tooltip = "Automatic: the right-hand corner the setup is not heading for, or the bottom left when the setup's name stands in that corner.")
+
+int    BREAK_MAX = 40      // candles from reaching the level to the break
+int    LEVEL_AGE = 300     // candles a level is remembered
+float  DEPTH_MIN = 0.5     // the inner swing has to be at least this far from the level, in ATR
+float  PAD       = 0.1     // the setup is wrong this far beyond the turning point, in ATR
+int    FAN_MIN   = 20      // finished setups before a fan is drawn
+int    JUDGE_MIN = 30      // decided setups before any share is shown
+
+// ---------- colour: every colour is checked against this chart's background ----------
+
+channel(float v) =>
+    float x = v / 255
+    x <= 0.04045 ? x / 12.92 : math.pow((x + 0.055) / 1.055, 2.4)
+luminance(color c) => 0.2126 * channel(color.r(c)) + 0.7152 * channel(color.g(c)) + 0.0722 * channel(color.b(c))
+contrast(color a, color b) =>
+    float x = luminance(a)
+    float y = luminance(b)
+    (math.max(x, y) + 0.05) / (math.min(x, y) + 0.05)
+mix(color a, color b, float t) => color.from_gradient(t, 0.0, 1.0, a, b)
+
+color PAPER = chart.bg_color
+bool  dark  = luminance(PAPER) < 0.18
+color INK   = dark ? #F4F7FF : #10131C
+// moves a colour towards white or black until it stands out enough
+readable(color c, float need) =>
+    color r = c
+    for i = 0 to 20
+        r := mix(c, INK, i * 0.05)
+        if contrast(r, PAPER) >= need
+            break
+    r
+color upBase = switch palette
+    "Citrine and iris"   => dark ? #D6F03C : #5F6E00
+    "Glacier and copper" => dark ? #B9DCFF : #1F6FB2
+    "Pearl and orchid"   => dark ? #FFF1D6 : #23202B
+    "Classic"            => dark ? #4FF0C0 : #00806F
+    => dark ? #3DF2C8 : #00766A
+color dnBase = switch palette
+    "Citrine and iris"   => dark ? #9B7BFF : #6A3DF0
+    "Glacier and copper" => dark ? #F0793F : #B8481A
+    "Pearl and orchid"   => dark ? #E052D6 : #B8269E
+    "Classic"            => dark ? #F0384E : #B3182C
+    => dark ? #9F78FF : #6A3DF0
+var color UP    = readable(upBase, 5.0)
+var color DN    = readable(dnBase, 5.0)
+var color MUTE  = readable(#8A93A8, 5.4)
+var color FAIL  = readable(#FF6A55, 4.6)
+var color PANEL = dark ? mix(PAPER, #1A2030, 0.55) : mix(PAPER, #EEF1F8, 0.8)
+var color EDGE  = mix(PAPER, INK, 0.16)
+var color VEIL  = color.new(PAPER, 12)
+color NONE = color.new(PAPER, 100)
+hue(int way) => way == 1 ? UP : DN
+onHue(color c) => contrast(#0B0D12, c) >= contrast(#FFFFFF, c) ? #0B0D12 : #FFFFFF
+int S1 = textSize == "Small" ? 8 : textSize == "Large" ? 12 : 10
+int S2 = S1 + 1
+int S3 = S1 + 6
+
+// ---------- what the script remembers ----------
+
+type Level
+    float price
+    int   bar
+type Trap
+    int   side             // 1: at a low. -1: at a high
+    float level
+    int   levelBar
+    float extreme
+    int   extremeBar
+    int   hitBar           // the candle that reached the level
+    float neck             // the smaller swing the break has to close through
+    int   neckBar
+    float farEdge          // the other side of the range the level belongs to
+    int   kind    = 1      // 1 sweep, 2 double, 3 range edge
+    int   state   = 1      // 1 reached, 2 closed back, 3 broken
+    int   outside = 0      // closes in a row beyond the level
+    bool  wasBack = false
+    bool  told    = false  // the alert for closing back from this level was sent
+    bool  daily   = false  // the level is the high or low of the day before
+type Setup
+    Trap  t
+    int   bar              // the candle whose close was the break
+    float ref              // that close
+    float wrong            // just beyond the turning point
+    float risk             // the distance between the two: 1R
+    float unit             // ATR at the break: the fan is measured in it
+    array<float>  path     // where each later close stood, in ATR, plus is the setup's way
+    matrix<float> fan      // the fan as it stood at the break
+    int   wrongAt = 0      // candles until price was back beyond the turning point
+    int   reached = 0      // how many R came first, up to 3
+    int   markBar = 0
+    float markY   = na
+type Start                 // one baseline entry
+    int   side
+    int   bar
+    float ref
+    float risk
+    float unit
+    bool  over    = false
+    int   reached = 0
+type Tally
+    int   n  = 0
+    int   r1 = 0           // got this many R first
+    int   r2 = 0
+    int   r3 = 0
+    int   x0 = 0           // back beyond the turning point after 0, 1 or 2 R
+    int   x1 = 0
+    int   x2 = 0
+
+var array<Level> highs  = array.new<Level>()
+var array<Level> lows   = array.new<Level>()
+var array<int>   topBar = array.new<int>()      // inner swings
+var array<float> topY   = array.new<float>()
+var array<int>   botBar = array.new<int>()
+var array<float> botY   = array.new<float>()
+var Trap         trapHi = na
+var Trap         trapLo = na
+var array<Setup> open_  = array.new<Setup>()    // setups still being followed
+var array<Setup> done   = array.new<Setup>()
+var array<Start> starts = array.new<Start>()
+var array<float> risks  = array.new<float>()    // every setup's risk in ATR, lent to the baseline
+var array<int>   loans  = array.new<int>()      // how often each risk was lent
+var Tally        longs  = Tally.new()
+var Tally        shorts = Tally.new()
+var int hits   = 0         // levels reached, closed back, broken
+var int backs  = 0
+var int breaks = 0
+var int fanN   = 0         // finished setups that had a fan, and how many ended inside its 80%
+var int fanIn  = 0
+
+// ---------- the fan ----------
+
+array<float> QUANTILES = array.from(10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 55.0, 60.0, 65.0, 70.0, 75.0, 80.0, 85.0, 90.0)
+int QN = 16
+// finished setups only, so a fan never contains its own setup
+fanNow() =>
+    matrix<float> m = matrix.new<float>()
+    if done.size() >= FAN_MIN
+        m := matrix.new<float>(QN, follow, 0.0)
+        for h = 0 to follow - 1
+            array<float> a = array.new<float>()
+            for s in done
+                a.push(s.path.get(h))
+            a.sort()
+            for q = 0 to QN - 1
+                float k = QUANTILES.get(q) / 100 * a.size() - 0.5
+                int   j = math.floor(k)
+                m.set(q, h, a.get(j) + (a.get(j + 1) - a.get(j)) * (k - j))
+    m
+
+// ---------- the trail: how deep were the pullbacks that the move survived ----------
+
+var array<int>   zSide = array.new<int>()
+var array<float> zY    = array.new<float>()
+var array<float> zAtr  = array.new<float>()
+var array<float> depth = array.new<float>()     // the last 100 pullbacks, in ATR
+var float wide  = 3.0                           // 9 in 10 of them were shallower
+var float half  = 1.5                           // half of them were shallower
+var int   side  = 0
+var float peak  = na
+var float trail = na
+// true on the chart's last candle. The bar state of that name puts a repaint caution on every alert
+bool isFinal = time == last_bar_time
+var float mid   = na
+
+// one more inner swing. Three finished ones in a row, A, B and C, are a pullback if C went beyond A
+turn(int d, float y, float a) =>
+    int k = zSide.size()
+    if k > 0 and zSide.last() == d
+        if d * (y - zY.last()) > 0
+            zY.set(k - 1, y)
+            zAtr.set(k - 1, a)
+    else
+        zSide.push(d)
+        zY.push(y)
+        zAtr.push(a)
+        if k >= 3
+            float A = zY.get(k - 3)
+            float B = zY.get(k - 2)
+            float C = zY.get(k - 1)
+            if zSide.get(k - 3) * (C - A) > 0
+                depth.push(math.abs(A - B) / zAtr.get(k - 3))
+                if depth.size() > 100
+                    depth.shift()
+        if k > 12
+            zSide.shift()
+            zY.shift()
+            zAtr.shift()
+    k
+
+float atr  = ta.atr(14)
+float atrI = atr[innLen]
+float pHi  = ta.pivothigh(high, levLen, levLen)
+float pLo  = ta.pivotlow(low, levLen, levLen)
+float iHi  = ta.pivothigh(high, innLen, innLen)
+float iLo  = ta.pivotlow(low, innLen, innLen)
+float topOf120 = ta.highest(high, 120)
+float lowOf120 = ta.lowest(low, 120)
+// what a fresh chart shows, and its part beside the card
+float topInView = ta.highest(high, 190)
+float lowInView = ta.lowest(low, 190)
+float lowAtLeft = ta.lowest(low, 60)[130]
+float topBeside = ta.highest(high, 40)
+float lowBeside = ta.lowest(low, 40)
+
+// the day before: its high and low, on intraday charts
+var float dayHi = na
+var float dayLo = na
+var float pdh   = na
+var float pdl   = na
+bool newDay = timeframe.change("D")
+if timeframe.isintraday and newDay
+    pdh := dayHi
+    pdl := dayLo
+    dayHi := high
+    dayLo := low
+else
+    dayHi := math.max(nz(dayHi, high), high)
+    dayLo := math.min(nz(dayLo, low), low)
+isDaily(int q, float y) => math.abs(y - (q == -1 ? pdh : pdl)) <= equalAtr * atr
+
+bool turned   = false
+bool reachHi  = false
+bool reachLo  = false
+bool backHi   = false
+bool backLo   = false
+bool breakDn  = false
+bool breakUp  = false
+bool dropped  = false
+
+if barstate.isconfirmed and not na(atr) and not na(atrI)
+    // swings
+    if not na(iHi)
+        turn(1, iHi, atrI)
+        topBar.push(bar_index - innLen)
+        topY.push(iHi)
+        if topBar.size() > 60
+            topBar.shift()
+            topY.shift()
+    if not na(iLo)
+        turn(-1, iLo, atrI)
+        botBar.push(bar_index - innLen)
+        botY.push(iLo)
+        if botBar.size() > 60
+            botBar.shift()
+            botY.shift()
+    if not na(pHi)
+        highs.push(Level.new(pHi, bar_index - levLen))
+    if not na(pLo)
+        lows.push(Level.new(pLo, bar_index - levLen))
+
+    // the trail
+    if depth.size() >= 20
+        wide := math.max(depth.percentile_linear_interpolation(90), 1.0)
+        half := depth.percentile_linear_interpolation(50)
+    if side == 0
+        side := close >= open ? 1 : -1
+        peak := side == 1 ? high : low
+        trail := peak - side * wide * atr
+    else
+        peak := side == 1 ? math.max(peak, high) : math.min(peak, low)
+        float next = peak - side * wide * atr
+        trail := side == 1 ? math.max(trail, next) : math.min(trail, next)
+        if side * (close - trail) < 0
+            side := -side
+            peak := side == 1 ? high : low
+            trail := peak - side * wide * atr
+            turned := true
+    mid := side == 1 ? math.max(peak - half * atr, trail) : math.min(peak + half * atr, trail)
+
+    // what happened to the setups so far. The wrong side is checked first
+    if open_.size() > 0
+        for i = open_.size() - 1 to 0
+            Setup s = open_.get(i)
+            int   d = s.t.side
+            int   h = bar_index - s.bar
+            float best = (d == 1 ? high - s.ref : s.ref - low) / s.risk
+            s.path.push(d * (close - s.ref) / s.unit)
+            if s.wrongAt == 0
+                if d == 1 ? low <= s.wrong : high >= s.wrong
+                    s.wrongAt := h
+                    if s.reached == 0
+                        s.markBar := bar_index
+                        s.markY := s.wrong
+                else
+                    int now = best >= 3 ? 3 : best >= 2 ? 2 : best >= 1 ? 1 : 0
+                    if now > s.reached
+                        s.reached := now
+                        s.markBar := bar_index
+                        s.markY := d == 1 ? high : low
+            if h >= follow
+                if s.markBar == 0
+                    s.markBar := bar_index
+                    s.markY := d == 1 ? high : low
+                if s.fan.rows() > 0
+                    fanN += 1
+                    fanIn += s.path.last() >= s.fan.get(0, follow - 1) and s.path.last() <= s.fan.get(QN - 1, follow - 1) ? 1 : 0
+                done.push(s)
+                open_.remove(i)
+
+    // the same for the baseline
+    if starts.size() > 0
+        for i = starts.size() - 1 to 0
+            Start g = starts.get(i)
+            int   h = bar_index - g.bar
+            if not g.over
+                float best = (g.side == 1 ? high - g.ref : g.ref - low) / g.risk
+                if (g.side == 1 ? g.ref - low : high - g.ref) >= g.risk
+                    g.over := true
+                else
+                    g.reached := math.max(g.reached, best >= 3 ? 3 : best >= 2 ? 2 : best >= 1 ? 1 : 0)
+            if h >= follow
+                Tally y = g.side == 1 ? longs : shorts
+                y.n += 1
+                y.r1 += g.reached >= 1 ? 1 : 0
+                y.r2 += g.reached >= 2 ? 1 : 0
+                y.r3 += g.reached >= 3 ? 1 : 0
+                y.x0 += g.over and g.reached == 0 ? 1 : 0
+                y.x1 += g.over and g.reached == 1 ? 1 : 0
+                y.x2 += g.over and g.reached == 2 ? 1 : 0
+                starts.remove(i)
+
+    // reached, closed back, break: once for the highs (-1) and once for the lows (1)
+    for q in array.from(-1, 1)
+        array<Level> levels = q == -1 ? highs : lows
+        Trap  t   = q == -1 ? trapHi : trapLo
+        float ext = q == -1 ? high : low
+        Level hit = na
+        if levels.size() > 0
+            for i = levels.size() - 1 to 0
+                Level L = levels.get(i)
+                if bar_index - L.bar > LEVEL_AGE
+                    levels.remove(i)
+                else if q == -1 ? high >= L.price - equalAtr * atr : low <= L.price + equalAtr * atr
+                    if bar_index - L.bar >= 2 * levLen and (na(hit) or q * (hit.price - L.price) > 0)
+                        hit := L
+                    levels.remove(i)
+        // a level further out was reached while the event is still open: that one is the level now
+        bool further = false
+        bool wasBack = false
+        if not na(t) and not na(hit)
+            further := q * (t.level - hit.price) > 0
+            wasBack := further and t.wasBack
+        if not na(hit) and (na(t) or further)
+            array<int>   oppBar  = q == -1 ? botBar : topBar
+            array<float> oppY    = q == -1 ? botY : topY
+            array<int>   sameBar = q == -1 ? topBar : botBar
+            array<float> sameY   = q == -1 ? topY : botY
+            float neck = na
+            int   neckBar = na
+            if oppBar.size() > 0
+                for i = oppBar.size() - 1 to 0
+                    if oppBar.get(i) <= hit.bar
+                        break
+                    if q * (oppY.get(i) - hit.price) >= DEPTH_MIN * atr
+                        neck := oppY.get(i)
+                        neckBar := oppBar.get(i)
+                        break
+            if not na(neck)
+                // the edge of a range: price turned at least twice near the level and twice near the other side
+                float farEdge = neck
+                for [i, y] in oppY
+                    if oppBar.get(i) >= hit.bar - 10
+                        farEdge := q == -1 ? math.min(farEdge, y) : math.max(farEdge, y)
+                int around = 0
+                int across = 0
+                for [i, y] in sameY
+                    around += sameBar.get(i) >= hit.bar and math.abs(y - hit.price) <= 0.75 * atr ? 1 : 0
+                for [i, y] in oppY
+                    across += oppBar.get(i) >= hit.bar - 10 and math.abs(y - farEdge) <= 0.75 * atr ? 1 : 0
+                t := Trap.new(q, hit.price, hit.bar, ext, bar_index, bar_index, neck, neckBar, farEdge, around >= 2 and across >= 2 and bar_index - hit.bar >= 4 * levLen ? 3 : 1, wasBack = wasBack, daily = isDaily(q, hit.price))
+                if not further
+                    hits += 1
+                if q == -1
+                    reachHi := true
+                else
+                    reachLo := true
+        if not na(t)
+            if q == -1 ? high > t.extreme : low < t.extreme
+                t.extreme := ext
+                t.extremeBar := bar_index
+            bool inside = q * (close - t.level) > 0
+            t.outside := inside ? 0 : t.outside + 1
+            t.state := inside ? 2 : 1
+            if inside and not t.wasBack
+                t.wasBack := true
+                backs += 1
+            if inside and not t.told
+                t.told := true
+                if q == -1
+                    backHi := true
+                else
+                    backLo := true
+            bool drop = false
+            if t.outside > acceptBars
+                drop := true
+                dropped := true
+            else if bar_index - t.hitBar > BREAK_MAX
+                drop := true
+            else if inside and q * (close - t.neck) > 0
+                drop := true
+                breaks += 1
+                t.state := 3
+                t.kind := t.kind == 3 and q * (t.level - t.extreme) > 0 ? 3 : q * (t.level - t.extreme) <= equalAtr * atr ? 2 : 1
+                float wrong = t.extreme - q * PAD * atr
+                float risk  = math.abs(close - wrong)
+                open_.push(Setup.new(t, bar_index, close, wrong, risk, atr, array.new<float>(), fanNow()))
+                risks.push(risk / atr)
+                loans.push(0)
+                if q == -1
+                    breakDn := true
+                else
+                    breakUp := true
+            if drop
+                t := na
+        if q == -1
+            trapHi := t
+        else
+            trapLo := t
+
+    if bar_index % 3 == 0 and risks.size() > 0
+        int   least = loans.indexof(loans.min())        // the risk that was lent least so far
+        float lent  = risks.get(least) * atr
+        loans.set(least, loans.get(least) + 1)
+        starts.push(Start.new(1, bar_index, close, lent, atr))
+        starts.push(Start.new(-1, bar_index, close, lent, atr))
+
+// ---------- the trail and its curtain ----------
+
+color tc = hue(side)
+bool  on = showTrail and not turned
+float yT = on ? trail : na
+float yM = on ? mid : na
+float yP = on ? (side == 1 ? math.max(hl2, mid) : math.min(hl2, mid)) : na
+plot(yT, "Glow 4", color.new(tc, dark ? 95 : 96), 17, plot.style_steplinebr, editable = false, display = display.pane)
+plot(yT, "Glow 3", color.new(tc, dark ? 91 : 94), 11, plot.style_steplinebr, editable = false, display = display.pane)
+plot(yT, "Glow 2", color.new(tc, dark ? 80 : 86), 6, plot.style_steplinebr, editable = false, display = display.pane)
+plot(yT, "Glow 1", color.new(tc, dark ? 15 : 0), 3, plot.style_steplinebr, editable = false, display = display.pane)
+pT = plot(yT, "Trail", dark ? mix(tc, INK, 0.55) : tc, 1, plot.style_steplinebr)
+pM = plot(yM, "Half of the pullbacks", color.new(tc, 62), 1, plot.style_steplinebr, display = display.pane)
+pP = plot(yP, "Price side of the curtain", display = display.none, editable = false)
+fill(pT, pM, side == 1 ? mid : trail, side == 1 ? trail : mid, color.new(tc, side == 1 ? 80 : 58), color.new(tc, side == 1 ? 58 : 80), "Curtain")
+fill(pM, pP, side == 1 ? yP : mid, side == 1 ? mid : yP, color.new(tc, side == 1 ? 98 : 80), color.new(tc, side == 1 ? 80 : 98), "Curtain near price")
+// whole candles: barcolor would leave their borders and wicks red and green
+color waxColour = showColour and side != 0 ? (side * (close - open) >= 0 ? tc : mix(tc, PAPER, 0.4)) : na
+plotcandle(open, high, low, close, "Candles", color = waxColour, wickcolor = waxColour, bordercolor = waxColour, editable = false, display = display.pane)
+
+// two invisible points keep the R levels on the price scale, and leave the card a free corner
+float roomA = na
+float roomB = na
+if showFan
+    for s in open_
+        if s.wrongAt == 0
+            roomA := s.ref + s.t.side * (s.reached > 0 ? 3.2 : 2.2) * s.risk     // +3R comes into view once +1R is reached
+            float tall = math.abs((s.t.side == 1 ? math.max(nz(topInView, roomA), roomA) : math.min(nz(lowInView, roomA), roomA)) - s.wrong)
+            roomB := s.wrong - s.t.side * (showCard and cardPlace == "Automatic" ? 0.42 : 0.12) * tall
+plot(isFinal ? roomA : na, "Room 1", NONE, 1, plot.style_linebr, editable = false, show_last = 1, display = display.pane)
+plot(isFinal ? roomB : na, "Room 2", NONE, 1, plot.style_linebr, editable = false, show_last = 1, display = display.pane)
+
+// ---------- drawings: all of them are rebuilt on the last candle ----------
+
+var array<line>     lines_    = array.new<line>()
+var array<label>    labels_   = array.new<label>()
+var array<box>      boxes_    = array.new<box>()
+var array<polyline> polys_    = array.new<polyline>()
+// TradingView looks up the time of the candle a drawing stands on, and keeps only as many times as a script asked for while
+// it loaded. These drawings are first made on the live candle, when it is too late to ask: without this line one far back
+// stops the script on an open market. 5,000 is the most it takes
+max_bars_back(time, 5000)
+var array<int>      takenX    = array.new<int>()
+var array<float>    takenY    = array.new<float>()
+
+seg(int fromBar, float fromY, int toBar, float toY, color ink, int thick, string dash) =>
+    lines_.push(line.new(fromBar, fromY, toBar, toY, color = ink, width = thick, style = dash))
+tag(int x, float y, string t, color c, string st, int size, string tip, color back, bool strong) =>
+    labels_.push(label.new(x, y, t, style = st, color = back, textcolor = c, size = size, tooltip = tip, text_formatting = strong ? text.format_bold : text.format_none))
+block(int x1, float y1, int x2, float y2, color c, color edge) =>
+    boxes_.push(box.new(x1, y1, x2, y2, border_color = edge, bgcolor = c))
+// true, and the place is taken, when no other caption is near
+bool slim = roomRight == "10 candles"
+// words that end inside the ten free candles, above their line or below it
+near(float y, bool over, string t, color c, int size, string tip, color back, bool strong) =>
+    tag(bar_index + 10, y, t, c, over ? label.style_label_lower_right : label.style_label_upper_right, size, tip, back, strong)
+isFree(int x, float y) =>
+    bool ok = true
+    for [i, u] in takenX
+        ok := ok and not (math.abs(u - x) < 16 and math.abs(takenY.get(i) - y) < 1.3 * atr)
+    if ok
+        takenX.push(x)
+        takenY.push(y)
+    ok
+// the first free height for a caption, going away from price in steps; na when all of them are taken
+freeAt(int x, float y, int way, int steps) =>
+    float at = na
+    for i = 0 to steps
+        float t = y - way * i * 1.45 * atr
+        if isFree(x, t)
+            at := t
+            break
+    at
+nameOf(Trap t) =>
+    string day = t.side == 1 ? "PDL" : "PDH"
+    t.kind == 1 ? (t.daily ? day : t.side == 1 ? "LOW" : "HIGH") + " SWEPT" : (t.kind == 3 ? (t.side == 1 ? "SPRING" : "UPTHRUST") : t.side == 1 ? "DOUBLE BOTTOM" : "DOUBLE TOP") + (t.daily ? " AT " + day : "")
+beyond(Trap t) => math.max(0.0, t.side * (t.level - t.extreme))
+later(int k) => k == 0 ? "on this candle" : str.tostring(k) + (k == 1 ? " candle" : " candles") + " after this one"
+signed(float r) => (r > 0 ? "+" : "") + str.tostring(r, "0.0") + "R"
+// level, smaller swing, turning point and the last point, joined up
+path(Trap t, int xEnd, float yEnd, bool bright) =>
+    array<chart.point> p = array.new<chart.point>()
+    if t.neckBar - t.levelBar <= 25
+        p.push(chart.point.from_index(t.levelBar, t.level))
+    p.push(chart.point.from_index(t.neckBar, t.neck))
+    p.push(chart.point.from_index(t.extremeBar, t.extreme))
+    if xEnd > t.extremeBar
+        p.push(chart.point.from_index(xEnd, yEnd))
+    color c = hue(t.side)
+    if bright
+        polys_.push(polyline.new(p, false, false, line_color = color.new(c, 88), line_width = 10))
+        polys_.push(polyline.new(p, false, false, line_color = color.new(c, 70), line_width = 5))
+    polys_.push(polyline.new(p, false, false, line_color = color.new(c, bright ? 0 : 45), line_width = 2))
+ring(int x, float y, color c, color core, bool bright, string tip) =>
+    if bright
+        tag(x, y, "", c, label.style_circle, 15, tip, color.new(c, 88), false)
+        tag(x, y, "", c, label.style_circle, 10, tip, color.new(c, 68), false)
+    tag(x, y, "", c, label.style_circle, bright ? 6 : 4, tip, c, false)
+    tag(x, y, "", c, label.style_circle, bright ? 3 : 2, tip, core, false)
+rangeBox(Trap t, int xEnd) =>
+    if t.kind == 3 and xEnd - t.levelBar <= 60
+        block(t.levelBar, t.level, xEnd, t.farEdge, color.new(hue(t.side), 94), color.new(hue(t.side), 78))
+// a straight line through up to five neighbours on each side; at the far end only the earlier ones are left
+smooth(matrix<float> m) =>
+    matrix<float> o = m.copy()
+    int last = m.columns() - 1
+    for q = 0 to m.rows() - 1
+        for h = 0 to last
+            int   r   = math.min(5, h)
+            float k   = 0.0
+            float sx  = 0.0
+            float sxx = 0.0
+            float sy  = 0.0
+            float sxy = 0.0
+            for j = h - r to math.min(last, h + r)
+                k   += 1
+                sx  += j - h
+                sxx += (j - h) * (j - h)
+                sy  += m.get(q, j)
+                sxy += (j - h) * m.get(q, j)
+            float det = k * sxx - sx * sx
+            o.set(q, h, det == 0 ? sy / k : (sy * sxx - sx * sxy) / det)
+    o
+fanPoint(matrix<float> m, Setup s, int q, int h) =>
+    chart.point.from_index(s.bar + h, s.ref + s.t.side * s.unit * (h == 0 ? 0.0 : m.get(q, h - 1)))
+fanBand(matrix<float> m, Setup s, int q, int h1, int h2, color c) =>
+    array<chart.point> p = array.new<chart.point>()
+    for h = h1 to h2
+        p.push(fanPoint(m, s, QN - 1 - q, h))
+    for h = h2 to h1
+        p.push(fanPoint(m, s, q, h))
+    polys_.push(polyline.new(p, false, true, line_color = NONE, fill_color = c))
+fanEdge(matrix<float> m, Setup s, int q, color c) =>
+    array<chart.point> p = array.new<chart.point>()
+    for h = 0 to follow
+        p.push(fanPoint(m, s, q, h))
+    polys_.push(polyline.new(p, false, false, line_color = c, line_width = 1, line_style = line.style_dotted))
+whole(float v) => str.tostring(math.round(100 * v)) + "%"
+// one R level: a line, its price and how many earlier setups got there. It lights up once price has touched it
+gauge(Setup s, int r, float wins, float chance, float count, string tip) =>
+    float y  = s.ref + s.t.side * r * s.risk
+    int   x  = slim ? bar_index + 9 : math.max(s.bar + follow, bar_index + 23)
+    color c  = hue(s.t.side)
+    seg(bar_index + 1, y, x, y, color.new(c, 10), 1, line.style_dotted)
+    if s.reached >= r
+        ring(x, y, c, PAPER, true, "Price has touched this line since the break.")
+        if slim
+            near(y, y >= close, "+" + str.tostring(r) + "R reached", c, S2, "Price has touched this line since the break: " + str.tostring(y, format.mintick) + ".", NONE, true)
+        else
+            tag(x + 1, y, "+" + str.tostring(r) + "R reached  " + str.tostring(y, format.mintick), c, label.style_label_left, S2, "Price has touched this line since the break.", NONE, true)
+    else
+        string odds = count < JUDGE_MIN ? "The count is told once one of the two came in " + str.tostring(JUDGE_MIN) + " of them. So far: " + str.tostring(count) + "." : "That is " + str.tostring(math.round(100 * wins / count)) + " of 100. Any entry: " + str.tostring(math.round(100 * chance)) + " of 100, from a long and a short started on every third candle. With " + str.tostring(count) + " setups, chance alone moves the share by up to " + str.tostring(math.round(196 * math.sqrt(chance * (1 - chance) / count))) + " points either way, 95 times in 100."
+        ring(x, y, c, PAPER, false, tip + "\n" + odds)
+        if slim
+            near(y, y >= close, "+" + str.tostring(r) + "R " + str.tostring(y, format.mintick), INK, S1, tip + "\n" + odds, NONE, false)
+        else
+            tag(x + 1, y, "+" + str.tostring(r) + "R  " + str.tostring(y, format.mintick) + (count < JUDGE_MIN or r > 1 ? "" : "\n" + str.tostring(wins) + " of " + str.tostring(count) + " got here"), INK, label.style_label_left, S2, tip + "\n" + odds, NONE, false)
+
+var table card = na
+if barstate.isfirst and showCard
+    card := table.new(cardPlace == "Middle left" ? position.middle_left : cardPlace == "Bottom right" ? position.bottom_right : cardPlace == "Bottom left" ? position.bottom_left : position.top_right, 2, 9, bgcolor = PANEL, frame_color = EDGE, frame_width = 1, border_color = PANEL, border_width = 2)
+    card.merge_cells(0, 1, 1, 1)
+    card.merge_cells(0, 7, 1, 7)
+    card.merge_cells(0, 8, 1, 8)
+
+if isFinal
+    for o in lines_
+        o.delete()
+    for o in labels_
+        o.delete()
+    for o in boxes_
+        o.delete()
+    for o in polys_
+        o.delete()
+    lines_.clear()
+    labels_.clear()
+    boxes_.clear()
+    polys_.clear()
+    takenX.clear()
+    takenY.clear()
+
+    // ---------- the count ----------
+    Setup hot = na
+    for s in open_
+        if s.wrongAt == 0
+            hot := s
+    int   n     = done.size()
+    float nLong = 0
+    array<float> got   = array.new<float>(4, 0)     // setups that got at least this many R first
+    array<float> out   = array.new<float>(4, 0)     // setups back beyond the turning point after exactly this many R
+    array<float> gotL  = array.new<float>(4, 0)     // the longs among both
+    array<float> outL  = array.new<float>(4, 0)
+    array<float> partN = array.new<float>(2, 0)
+    array<float> partR = array.new<float>(2, 0)
+    for [i, s] in done
+        float isL = s.t.side == 1 ? 1 : 0
+        for r = 0 to s.reached
+            got.set(r, got.get(r) + 1)
+            gotL.set(r, gotL.get(r) + isL)
+        if s.wrongAt > 0
+            out.set(s.reached, out.get(s.reached) + 1)
+            outL.set(s.reached, outL.get(s.reached) + isL)
+        if s.reached >= 1 or s.wrongAt > 0
+            float r1 = s.reached >= 1 ? 1 : 0
+            int   p  = i < n / 2 ? 0 : 1
+            nLong += s.t.side == 1 ? 1 : 0
+            partN.set(p, partN.get(p) + 1)
+            partR.set(p, partR.get(p) + r1)
+    float dec = got.get(1) + out.get(0)             // decided: +1R or the turning point came
+    float m   = math.max(dec, 1)
+    float f1  = got.get(1) / m
+    float wL  = dec > 0 ? nLong / dec : 0.5         // the baseline gets the setups' mix of longs and shorts
+    array<float> gL = array.from(0.0, longs.r1, longs.r2, longs.r3)
+    array<float> gS = array.from(0.0, shorts.r1, shorts.r2, shorts.r3)
+    array<float> oL = array.from(0.0 + longs.x0, longs.x1, longs.x2)
+    array<float> oS = array.from(0.0 + shorts.x0, shorts.x1, shorts.x2)
+    float c1  = wL * longs.r1 / math.max(longs.r1 + longs.x0, 1) + (1 - wL) * shorts.r1 / math.max(shorts.r1 + shorts.x0, 1)
+    // Wilson: 95% for the tooltip, three standard errors for the verdict
+    float z2  = 1.96 * 1.96
+    float lo  = (f1 + z2 / (2 * m) - math.sqrt(z2 * (f1 * (1 - f1) / m + z2 / (4 * m * m)))) / (1 + z2 / m)
+    float hi  = (f1 + z2 / (2 * m) + math.sqrt(z2 * (f1 * (1 - f1) / m + z2 / (4 * m * m)))) / (1 + z2 / m)
+    float j2  = 9.0
+    bool judged = dec >= JUDGE_MIN
+    bool above  = judged and (f1 + j2 / (2 * m) - math.sqrt(j2 * (f1 * (1 - f1) / m + j2 / (4 * m * m)))) / (1 + j2 / m) > c1
+    bool below  = judged and (f1 + j2 / (2 * m) + math.sqrt(j2 * (f1 * (1 - f1) / m + j2 / (4 * m * m)))) / (1 + j2 / m) < c1
+
+    // ---------- what is in play ----------
+    float now = close
+
+    if not na(hot)
+        Trap  t = hot.t
+        color c = hue(t.side)
+        int   h = bar_index - hot.bar
+        float deep = beyond(t) / hot.unit
+        for i = -1 to 1
+            isFree(t.extremeBar + 16 * i, t.extreme - t.side * 0.6 * atr)     // the chip is wide
+        isFree(bar_index + 8, now)
+        rangeBox(t, hot.bar)
+        if showFan and hot.fan.rows() > 0
+            matrix<float> fm = smooth(hot.fan)
+            for q = 0 to 7
+                if h > 0
+                    fanBand(fm, hot, q, 0, math.min(h, follow), color.new(c, 97))
+                if h < follow
+                    fanBand(fm, hot, q, h, follow, color.new(c, 92 - q))
+            if follow - h >= 20
+                int   fanX  = slim ? math.min(hot.bar + follow, bar_index + 10) : hot.bar + follow      // with ten candles of room the words stand at the edge of the chart
+                int   k     = math.max(0, fanX - hot.bar - 1)
+                float midAt = hot.ref + t.side * hot.unit * 0.5 * (fm.get(7, k) + fm.get(8, k))
+                float free  = freeAt(fanX - 9, midAt, t.side, 2)
+                if not na(free)
+                    tag(fanX, free, "where earlier\nsetups went", INK, label.style_label_right, S1, "The brightest band holds the middle tenth of them, the whole fan the middle 80 in 100.", NONE, false)
+        seg(t.levelBar, t.level, hot.bar, t.level, color.new(c, 35), 1, line.style_dotted)
+        seg(t.neckBar, t.neck, hot.bar, t.neck, color.new(INK, 30), 1, line.style_solid)
+        path(t, hot.bar, hot.ref, true)
+        ring(t.extremeBar, t.extreme, c, above ? c : PAPER, true, above ? "Filled: on this chart, setups got +1R first more often than any entry, by more than three standard errors. It describes the past." : below ? "Hollow: on this chart, setups got +1R first less often than any entry, by more than three standard errors." : judged ? "Hollow: on this chart, setups show no clear gap to any entry." : "Hollow: too few setups to compare with any entry.")
+        tag(t.extremeBar, t.extreme - t.side * 0.6 * atr, nameOf(t), onHue(c), t.side == 1 ? label.style_label_up : label.style_label_down, S3, (deep >= 0.05 ? "Price went " + str.tostring(deep, "0.0") + " ATR beyond the level before it turned. " : "Price turned at the level. ") + "The name was known at the break, " + later(hot.bar - t.extremeBar) + ".", c, true)
+        if isFree(t.levelBar, t.level)
+            tag(t.levelBar, t.level, t.daily ? (t.side == 1 ? "PDL" : "PDH") : t.side == 1 ? "OLD LOW" : "OLD HIGH", c, t.side == 1 ? label.style_label_up : label.style_label_down, S1, t.daily ? "At the " + (t.side == 1 ? "low" : "high") + " of the day before, or within the touch distance of it." : na, VEIL, false)
+        if isFree(hot.bar - 6, t.neck)
+            tag(hot.bar, t.neck, "BREAK", INK, t.side == 1 ? label.style_label_lower_right : label.style_label_upper_right, S1, "This candle closed through the last smaller swing, and the setup became known. Before that it had no name: the chart could only show that a level had been reached.", VEIL, false)
+        if showFan
+            // shares count only the setups that got as far as this one has
+            int b = math.min(hot.reached, 2)
+            for r = 1 to (hot.reached > 0 ? 3 : 2)
+                float sOut = 0
+                float sLong = gotL.get(r)
+                float lOut = 0
+                float hOut = 0
+                if r > b
+                    for j = b to r - 1
+                        sOut += out.get(j)
+                        sLong += outL.get(j)
+                        lOut += oL.get(j)
+                        hOut += oS.get(j)
+                float cnt = got.get(r) + sOut
+                float mixL = cnt > 0 ? sLong / cnt : 0.5
+                string tip = "1R is the distance from the break's close to just beyond the turning point." + (r > b ? " Of the " + str.tostring(got.get(b)) + " earlier setups" + (b > 0 ? " that also got +" + str.tostring(b) + "R" : "") + ", " + str.tostring(got.get(r)) + " got here first and " + str.tostring(sOut) + (sOut == 1 ? " was" : " were") + " back beyond the turning point first. In the other " + str.tostring(got.get(b) - cnt) + " neither came within " + str.tostring(follow) + " candles: they are left out of the count." : "")
+                gauge(hot, r, got.get(r), mixL * gL.get(r) / math.max(gL.get(r) + lOut, 1) + (1 - mixL) * gS.get(r) / math.max(gS.get(r) + hOut, 1), cnt, tip)
+            int xf = slim ? bar_index + 9 : math.max(hot.bar + follow, bar_index + 23)
+            seg(bar_index + 1, hot.wrong, xf, hot.wrong, color.new(FAIL, 20), 1, line.style_dashed)
+            tag(slim ? bar_index + 10 : xf - 1, hot.wrong, (slim ? "Ends here " : "Setup ends here  ") + str.tostring(hot.wrong, format.mintick), FAIL, slim ? (t.side == 1 ? label.style_label_upper_right : label.style_label_lower_right) : label.style_label_left, S2, hot.reached > 0 ? "Just beyond the turning point. +1R came before it, so this setup no longer counts as failed. If price gets here, it is over." : "Just beyond the turning point. If price gets here before +1R, the setup counts as failed.", slim ? NONE : VEIL, false)
+        float stand = t.side * (now - hot.ref)
+        int   ahead = 0
+        if h > 0 and h <= follow
+            for s in done
+                ahead += s.path.get(h - 1) < stand / hot.unit ? 1 : 0
+        tag(bar_index, now, "", INK, label.style_circle, 2, na, INK, false)
+        tag(bar_index + 1, now, signed(stand / hot.risk) + (slim ? "" : " now"), INK, label.style_label_left, S2, (n >= FAN_MIN and h > 0 ? "Further along than " + str.tostring(ahead) + " of this chart's " + str.tostring(n) + " earlier setups after the same number of candles, in ATR and in the setup's direction. " : "") + "It says where price is, not what comes next.", VEIL, true)
+
+    // a level was reached but nothing has broken yet: what would have to happen next
+    for q in array.from(-1, 1)
+        Trap t = q == -1 ? trapHi : trapLo
+        if not na(t)
+            color c = hue(q)
+            if na(hot)
+                path(t, bar_index, now, false)
+                ring(t.extremeBar, t.extreme, c, PAPER, true, na)
+                seg(t.levelBar, t.level, bar_index + 8, t.level, c, 1, line.style_dashed)
+                seg(t.neckBar, t.neck, bar_index + 8, t.neck, INK, 1, line.style_dashed)
+                if isFree(bar_index + 8, t.neck)
+                    tag(slim ? bar_index + 10 : bar_index + 8, t.neck, "Next: a close\n" + (q == 1 ? "above " : "below ") + str.tostring(t.neck, format.mintick), INK, slim ? (q == 1 ? label.style_label_lower_right : label.style_label_upper_right) : label.style_label_left, S1, "That close completes the setup if it comes within " + str.tostring(BREAK_MAX) + " candles of reaching the level. So far it came for " + str.tostring(math.round(100 * breaks / math.max(backs, 1))) + "% of the levels price closed back from.", VEIL, false)
+                if isFree(bar_index + 8, t.level)
+                    tag(slim ? bar_index + 10 : bar_index + 8, t.level, (t.daily ? (q == 1 ? "PDL " : "PDH ") : q == 1 ? "Old low " : "Old high ") + str.tostring(t.level, format.mintick), c, slim ? (q == 1 ? label.style_label_upper_right : label.style_label_lower_right) : label.style_label_left, S1, "More than " + str.tostring(acceptBars) + " closes in a row beyond it and the setup is dropped.", VEIL, false)
+            else if t.extremeBar < bar_index
+                ring(t.extremeBar, t.extreme, c, PAPER, false, "Price has reached a level on this side too.")
+
+    // the two nearest levels on each side; a price that would sit on another one is left out
+    if showLevels
+        array<float> used = array.from(now - 0.8 * atr, now, now + 0.8 * atr)
+        if not na(hot)
+            for r in array.from(-1.0, 1.0, 2.0, 3.0)
+                used.push(hot.ref + hot.t.side * r * hot.risk)
+            for r in array.from(-1.6, 1.6)
+                used.push(hot.wrong + r * atr)
+        for q in array.from(-1, 1)
+            Trap t = q == -1 ? trapHi : trapLo
+            if not na(t)
+                used.push(t.level)
+                used.push(t.neck)
+        for q in array.from(-1, 1)
+            array<Level> levels = q == -1 ? highs : lows
+            array<float> gap = array.new<float>()
+            for L in levels
+                gap.push(math.abs(L.price - now))
+            if gap.size() > 0
+                array<int> rank = gap.sort_indices(order.ascending)
+                for i = 0 to math.min(1, rank.size() - 1)
+                    Level L = levels.get(rank.get(i))
+                    color c = hue(q)
+                    int  x1 = math.max(L.bar, bar_index - 200)
+                    seg(x1, L.price, bar_index, L.price, color.new(c, 62), 1, line.style_solid)
+                    bool room = true
+                    for u in used
+                        room := room and math.abs(u - L.price) > 1.1 * atr
+                    if room
+                        used.push(L.price)
+                        seg(bar_index, L.price, bar_index + (slim ? 9 : 4), L.price, c, slim ? 1 : 2, line.style_solid)
+                        tag(bar_index + (slim ? 10 : 4), L.price, (isDaily(q, L.price) ? (q == -1 ? "PDH " : "PDL ") : q == -1 ? "High " : "Low ") + str.tostring(L.price, format.mintick), c, slim ? (q == -1 ? label.style_label_lower_right : label.style_label_upper_right) : label.style_label_left, S1, "Untouched swing " + (q == -1 ? "high" : "low") + ", " + str.tostring(math.abs(L.price - now) / atr, "0.0") + " ATR from price.", VEIL, false)
+
+    // earlier setups, newest first so that the newest keep their captions
+    array<Setup> past = array.new<Setup>()
+    for s in done
+        if bar_index - s.t.levelBar < 4900      // see max_bars_back above
+            past.push(s)
+    for s in open_
+        if na(hot) or s.bar != hot.bar
+            past.push(s)
+    int np = past.size()
+    if keep > 0 and np > 0
+        for i = np - 1 to math.max(0, np - keep)
+            Setup s = past.get(i)
+            color c = hue(s.t.side)
+            bool  lost = s.wrongAt > 0 and s.reached == 0
+            float over = beyond(s.t) / s.unit
+            if na(hot) or s.bar < hot.t.levelBar
+                rangeBox(s.t, s.bar)
+                path(s.t, s.bar, s.ref, false)
+                if s.markBar > s.bar and (lost or s.reached > 0)
+                    seg(s.bar, s.ref, s.markBar, lost ? s.wrong : s.markY, color.new(lost ? MUTE : c, 40), 1, line.style_dotted)
+            ring(s.t.extremeBar, s.t.extreme, lost ? MUTE : c, PAPER, false, na)
+            float yn = s.t.extreme - s.t.side * 0.35 * atr
+            float at = freeAt(s.t.extremeBar, yn, s.t.side, lost ? 11 : 4)
+            if na(at) and lost
+                at := yn - s.t.side * 17.4 * atr      // a failed setup keeps its name, whatever is around it
+            if not na(at)
+                if at != yn
+                    seg(s.t.extremeBar, yn, s.t.extremeBar, at, color.new(lost ? MUTE : c, 45), 1, line.style_dotted)
+                tag(s.t.extremeBar, at, nameOf(s.t) + (lost ? "  failed" : s.reached > 0 ? "  touched +" + str.tostring(s.reached) + "R" : ""), lost ? MUTE : c, s.t.side == 1 ? label.style_label_up : label.style_label_down, S1, "Known at the break, " + later(s.bar - s.t.extremeBar) + (over >= 0.05 ? ". Price went " + str.tostring(over, "0.0") + " ATR beyond the level." : ". Price turned at the level.") + (lost ? "\nFailed: price was back beyond the turning point before +1R." : s.reached > 0 ? "\nIt touched +" + str.tostring(s.reached) + "R before it was back beyond the turning point. How far price went, not what a trade made." : s.markBar > 0 ? "\nNeither +1R nor the turning point came in " + str.tostring(follow) + " candles." : ""), VEIL, false)
+            if lost
+                tag(s.markBar, s.wrong, "✕", MUTE, label.style_label_center, S2, "Price was back beyond the turning point here, before +1R.", NONE, false)
+    if showOld and n > 0
+        Setup s = done.last()
+        if s.fan.rows() > 0
+            matrix<float> om = smooth(s.fan)
+            fanEdge(om, s, 0, color.new(hue(s.t.side), 55))
+            fanEdge(om, s, QN - 1, color.new(hue(s.t.side), 55))
+
+    // ---------- the card: what is happening, the prices to act on, then the record ----------
+    if showCard
+        Trap  t  = not na(hot) ? hot.t : not na(trapHi) ? trapHi : trapLo
+        int   d  = na(t) ? side : t.side
+        int   st = na(t) ? 0 : t.state
+        bool  live_ = not na(hot)
+        color hc = d == 0 ? MUTE : hue(d)
+        bool  cardLeft = cardPlace == "Bottom left"
+        if cardPlace == "Automatic"
+            // a waiting setup's prices stay in sight: the corner with more room beyond them and beyond the newest candles
+            float topBusy = st > 0 ? math.max(topBeside, t.level, t.neck) : topBeside
+            float lowBusy = st > 0 ? math.min(lowBeside, t.level, t.neck) : lowBeside
+            // a setup whose name would lie under the card: bottom left, where no candle is in the way
+            if live_ and bar_index - t.extremeBar < 44
+                float foot = hot.ref - (hot.reached > 0 ? 3 : 2) * hot.risk
+                cardLeft := d == 1 ? lowAtLeft >= t.extreme : lowAtLeft > foot + 0.42 * (hot.wrong - foot)
+            card.set_position(cardLeft ? position.bottom_left : (live_ ? d == 1 : lowBusy - lowInView > topInView - topBusy) ? position.bottom_right : position.top_right)
+        string arrow = d == 1 ? "▲ " : d == -1 ? "▼ " : ""
+        string head = live_ ? arrow + nameOf(t) + "  ·  " + signed((d == 1 ? now - hot.ref : hot.ref - now) / hot.risk) + " now" : st == 0 ? arrow + (d == 0 ? "" : d == 1 ? "TRAIL UP  ·  " : "TRAIL DOWN  ·  ") + "NEXT LEVELS" : st == 1 ? (d == 1 ? "CLOSED BELOW THE LOW  ·  " : "CLOSED ABOVE THE HIGH  ·  ") + str.tostring(t.level, format.mintick) : (d * (t.level - t.extreme) > 0 ? (d == 1 ? "CLOSED BACK ABOVE THE LOW  ·  " : "CLOSED BACK BELOW THE HIGH  ·  ") : d == 1 ? "HOLDING ABOVE THE LOW  ·  " : "HOLDING BELOW THE HIGH  ·  ") + str.tostring(t.level, format.mintick)
+        card.cell(0, 0, "PENUMBRA", text_color = INK, text_halign = text.align_left, text_size = S2, text_formatting = text.format_bold)
+        card.cell(1, 0, syminfo.ticker + "  " + timeframe.period, text_color = MUTE, text_halign = text.align_right, text_size = S1)
+        card.cell(0, 1, head, text_color = onHue(hc), bgcolor = hc, text_size = S2, text_formatting = text.format_bold)
+        // the nearest untouched levels, for the time between two setups
+        float upNext = na
+        float dnNext = na
+        for L in highs
+            if L.price > now
+                upNext := na(upNext) ? L.price : math.min(upNext, L.price)
+        for L in lows
+            if L.price < now
+                dnNext := na(dnNext) ? L.price : math.max(dnNext, L.price)
+        array<string> names  = array.new<string>()
+        array<string> values = array.new<string>()
+        array<string> tips   = array.new<string>()
+        if live_
+            names.push("Break closed at")
+            values.push(str.tostring(hot.ref, format.mintick))
+            tips.push("The close that completed the setup. R is counted from here.")
+            names.push(d == 1 ? "Ends below" : "Ends above")
+            values.push(str.tostring(hot.wrong, format.mintick))
+            tips.push("Just beyond the turning point.")
+            for r = 1 to 2
+                names.push("+" + str.tostring(r) + "R")
+                values.push(str.tostring(hot.ref + d * r * hot.risk, format.mintick) + (hot.reached >= r ? "  ✓" : ""))
+                tips.push((r == 1 ? "The distance" : "Twice the distance") + " from the break's close to just beyond the turning point." + (hot.reached >= r ? " Price has touched it since the break." : ""))
+        else if st > 0
+            float wrongIf = t.extreme - d * PAD * atr
+            int   leftNow = math.max(0, BREAK_MAX - (bar_index - t.hitBar))
+            names.push(d == 1 ? "Needs a close above" : "Needs a close below")
+            values.push(str.tostring(t.neck, format.mintick))
+            tips.push("That close completes the setup. Price reached the untouched swing " + (d == 1 ? "low" : "high") + " at " + str.tostring(t.level, format.mintick) + ".")
+            names.push(d == 1 ? "Then ends below" : "Then ends above")
+            values.push(str.tostring(wrongIf, format.mintick))
+            tips.push("Just beyond the turning point so far, " + str.tostring(t.extreme, format.mintick) + ". Before the break, a move beyond it doesn't end anything: it moves the turning point.")
+            names.push("Then +1R near")
+            values.push(str.tostring(2 * t.neck - wrongIf, format.mintick))
+            tips.push("Where +1R would be if the close came right at the price it needs and the turning point stayed. A close further on puts +1R further on.")
+            names.push("Time left")
+            values.push(str.tostring(leftNow) + (leftNow == 1 ? " candle" : " candles"))
+            tips.push("The close has to come within " + str.tostring(BREAK_MAX) + " candles of reaching the level. More than " + str.tostring(acceptBars) + " closes in a row beyond the level end it too.")
+        else
+            // a side with no level left has no row: the next one on the other side takes its place
+            float upThen = na
+            float dnThen = na
+            for L in highs
+                if L.price > upNext
+                    upThen := na(upThen) ? L.price : math.min(upThen, L.price)
+            for L in lows
+                if L.price < dnNext
+                    dnThen := na(dnThen) ? L.price : math.max(dnThen, L.price)
+            for [i, p] in array.from(upNext, na(dnNext) ? upThen : na, dnNext, na(upNext) ? dnThen : na)
+                if not na(p)
+                    bool up_ = i < 2
+                    names.push((isDaily(up_ ? -1 : 1, p) ? (up_ ? "PDH" : "PDL") : up_ ? "High" : "Low") + " to watch, " + str.tostring(math.abs(p - now) / atr, "0.0") + " ATR " + (up_ ? "up" : "down"))
+                    values.push(str.tostring(p, format.mintick))
+                    tips.push((i % 2 == 0 ? "The nearest" : "The second") + " untouched swing " + (up_ ? "high above" : "low below") + " price.")
+            if not na(trail)
+                names.push("Trail turns at")
+                values.push(str.tostring(trail, format.mintick))
+                tips.push("A close beyond this price turns the trail.")
+            names.push("Levels reached")
+            values.push(str.tostring(hits))
+            tips.push("Times price reached an untouched swing high or low with a smaller swing behind it to break, in the candles loaded. A level further out that is reached while one is open is not counted again.")
+            while names.size() < 4
+                names.push(names.size() == 3 ? "Candles read" : "Setups finished")
+                values.push(str.tostring(names.size() == 4 ? bar_index + 1 : n))
+                tips.push("On this chart, in the candles loaded.")
+        for i = 0 to 3
+            card.cell(0, i + 2, names.get(i), text_color = INK, text_halign = text.align_left, text_size = S1, tooltip = tips.get(i))
+            card.cell(1, i + 2, values.get(i), text_color = INK, text_halign = text.align_right, text_size = S1, text_formatting = text.format_bold, tooltip = tips.get(i))
+        // the record: how the earlier setups on this chart went, in two counts that add up
+        string split = not judged ? "Counted: finished setups where +1R or the turning point came. No share is shown before there are " + str.tostring(JUDGE_MIN) + "." : "Got +1R first, 95% interval: " + str.tostring(math.round(100 * lo)) + "% to " + str.tostring(math.round(100 * hi)) + "%. The verdict asks for three standard errors, because it is read on every candle and every chart: with " + str.tostring(dec) + " setups the gap has to be more than " + str.tostring(math.round(300 * math.sqrt(c1 * (1 - c1) / m))) + " points.\nOlder half " + str.tostring(math.round(100 * partR.get(0) / math.max(partN.get(0), 1))) + "%, newer half " + str.tostring(math.round(100 * partR.get(1) / math.max(partN.get(1), 1))) + "%."
+        string told  = judged ? (above ? "Above any entry so far, by more than three standard errors. " : below ? "Below any entry so far, by more than three standard errors. " : "No clear gap to any entry so far. ") : ""
+        string name  = judged ? str.tostring(dec) + " earlier setups" : "Record starts at " + str.tostring(JUDGE_MIN) + " results"
+        string value = judged ? str.tostring(got.get(1)) + " got +1R, " + str.tostring(dec - got.get(1)) + " ended first" : str.tostring(dec) + " so far"
+        string about = told + (judged ? "A record tells what happened, not what comes: on the 16 charts it was tested on, the first half of a record said little about the second. " : "") + "Of the " + str.tostring(dec) + " finished setups where one of the two came: +1R before price was back beyond the turning point. In " + str.tostring(n - dec) + " more neither came within " + str.tostring(follow) + " candles.\nAny entry" + (judged ? ", " + str.tostring(math.round(100 * c1)) + " of 100" : "") + ": the same question for a long and a short started on every third candle, whatever the chart is doing, with risks lent by the setups and the same mix of longs and shorts: " + str.tostring(longs.n + shorts.n) + " starts.\n" + split
+        card.cell(0, 6, name, text_color = INK, text_halign = text.align_left, text_size = S1, tooltip = about)
+        card.cell(1, 6, value, text_color = INK, text_halign = text.align_right, text_size = S1, text_formatting = text.format_bold, tooltip = about)
+        // the three steps of a setup, and how far this one is
+        string step2 = (st > 1 ? "●" : "○") + "  Closed back" + (st == 1 and hits >= JUDGE_MIN ? "  (" + str.tostring(backs) + " of " + str.tostring(hits) + ")" : "")
+        string step3 = (st > 2 ? "●" : "○") + "  Break" + (st == 2 and backs >= JUDGE_MIN ? "  (" + str.tostring(breaks) + " of " + str.tostring(backs) + ")" : "")
+        card.cell(0, 7, (below ? "Entries at any time: " + str.tostring(math.round(dec * c1)) + " of " + str.tostring(dec) + " got +1R" : above ? "Entries at any time: " + str.tostring(math.round(dec * c1)) + " of " + str.tostring(dec) + " got +1R" : judged ? str.tostring(n - dec) + " more: neither within " + str.tostring(follow) + " candles" : n >= FAN_MIN ? str.tostring(n) + " setups finished, " + str.tostring(n - dec) + " without a result" : str.tostring(n) + " of the " + str.tostring(FAN_MIN) + " setups the fan needs"), text_color = below or above ? INK : MUTE, text_halign = text.align_left, text_size = S1, tooltip = (judged ? "On this chart so far +1R came before the turning point in " + whole(f1) + " of " + str.tostring(dec) + " setups, and in " + whole(c1) + " of the entries started on every third candle, where one of the two came." + (above or below ? " The gap is more than three standard errors. It describes the past." : " That is no clear gap.") + "\n" : "") + (fanN > 0 ? "Ended inside the 80% fan: " + whole(1.0 * fanIn / fanN) + " of " + str.tostring(fanN) + ". " : "") + "Near 80% means the fan is about the right width. Counted at the setup's last candle only: on the way there most setups leave the band at some point.\nTrail: " + (depth.size() < 20 ? "a fixed start distance until 20 pullbacks are measured." : "9 in 10 of the last " + str.tostring(depth.size()) + " pullbacks the move survived were under " + str.tostring(wide, "0.0") + " ATR, half were under " + str.tostring(half, "0.0") + "."))
+        card.cell(0, 8, (cardLeft ? "            " : "") + (live_ ? "Runs " + str.tostring(hot.bar + follow - bar_index) + " more" + (hot.bar + follow - bar_index == 1 ? " candle" : " candles") + (na(trail) or side == 0 ? "" : ", trail turns " + (side == 1 ? "below " : "above ") + str.tostring(trail, format.mintick)) : st == 0 ? str.tostring(breaks) + " setups on this chart" : "●  Level   " + step2 + "   " + step3), text_color = st > 0 or live_ ? hc : MUTE, text_halign = text.align_left, text_size = S1, tooltip = "A setup in three steps: price reaches an untouched swing level, a candle closes back on the near side, a candle closes through the last smaller swing. On this chart " + str.tostring(backs) + " of " + str.tostring(hits) + " levels reached were closed back from, and " + str.tostring(breaks) + " of those went on to break.")
+
+// ---------- alerts: each fires once, at the candle's close ----------
+
+alertcondition(barstate.isconfirmed and reachHi, "Price reached a swing high", "{{ticker}} {{interval}}: price reached an untouched swing high")
+alertcondition(barstate.isconfirmed and reachLo, "Price reached a swing low", "{{ticker}} {{interval}}: price reached an untouched swing low")
+alertcondition(barstate.isconfirmed and backHi, "Closed back below the high", "{{ticker}} {{interval}}: closed back below the swing high it reached")
+alertcondition(barstate.isconfirmed and backLo, "Closed back above the low", "{{ticker}} {{interval}}: closed back above the swing low it reached")
+alertcondition(barstate.isconfirmed and breakDn, "Setup complete at a high", "{{ticker}} {{interval}}: turned at a swing high and closed below the last smaller swing, close {{close}}")
+alertcondition(barstate.isconfirmed and breakUp, "Setup complete at a low", "{{ticker}} {{interval}}: turned at a swing low and closed above the last smaller swing, close {{close}}")
+alertcondition(barstate.isconfirmed and dropped, "Dropped: too many closes beyond the level", "{{ticker}} {{interval}}: price kept closing beyond the level, no setup")
+alertcondition(barstate.isconfirmed and turned, "Trail turned", "{{ticker}} {{interval}}: the trail changed side, close {{close}}")
+// one alert with the prices in it: choose "Any alert() function call"
+if (breakUp or breakDn) and open_.size() > 0
+    Setup made = open_.last()
+    alert(syminfo.ticker + " " + timeframe.period + ": " + nameOf(made.t) + (made.t.side == 1 ? ", up" : ", down") + ". Break closed at " + str.tostring(made.ref, format.mintick) + ", ends beyond " + str.tostring(made.wrong, format.mintick) + ", +1R " + str.tostring(made.ref + made.t.side * made.risk, format.mintick) + ", +2R " + str.tostring(made.ref + 2 * made.t.side * made.risk, format.mintick), alert.freq_once_per_bar_close)

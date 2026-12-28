@@ -1,0 +1,86 @@
+// Taught to Trade - v6 Migration Traps
+// Education only. It shows, on your own chart, three Pine Script v6 changes that break or quietly change old code.
+// It does not give trade signals, forecasts or advice.
+//@version=6
+indicator("Taught to Trade - v6 Migration Traps", shorttitle = "TT V6 TRAPS", overlay = true)
+
+emaLen    = input.int(10, "EMA length used in the demo", minval = 2)
+showMarks = input.bool(true, "Mark bars where the two versions disagree")
+tablePos  = input.string("Bottom left", "Table position", options = ["Top left", "Top right", "Bottom left", "Bottom right"])
+
+// ---------------------------------------------------------------------------
+// TRAP 1: 'and' / 'or' now short-circuit (lazy evaluation).
+// In v6 the right side of 'and' only runs when the left side is true.
+// A function that keeps its own history (ta.ema here) placed on that side
+// skips bars, so its state drifts. The compiler only warns.
+// ---------------------------------------------------------------------------
+bool  inlineVersion      = close > open and close > ta.ema(close, emaLen)   // the trap: ta.ema skipped on down bars
+float emaEveryBar        = ta.ema(close, emaLen)                            // the fix: call it on every bar first
+bool  precomputedVersion = close > open and close > emaEveryBar
+
+// What the skipped EMA looks like: an if block has always been lazy, and in v6
+// the right side of 'and' behaves the same way.
+float skippedEma = na
+if close > open
+    skippedEma := ta.ema(close, emaLen)
+
+var int counted  = 0
+var int disagree = 0
+bool differs = inlineVersion != precomputedVersion
+if not na(emaEveryBar)
+    counted += 1
+    if differs
+        disagree += 1
+
+// ---------------------------------------------------------------------------
+// TRAP 2: a bool can no longer be na.
+// v5 code that used 'var bool state = na' as "not decided yet" no longer
+// compiles, and na() on a bool is an error. A three-state int replaces it.
+// Note the cross checks are computed on every bar, not inside the if chain,
+// for the same reason as trap 1.
+// ---------------------------------------------------------------------------
+bool crossUp = ta.crossover(close, emaEveryBar)
+bool crossDn = ta.crossunder(close, emaEveryBar)
+var int lastCross = 0          // 0 = no cross yet, 1 = last cross was up, -1 = last cross was down
+if crossUp
+    lastCross := 1
+else if crossDn
+    lastCross := -1
+
+// ---------------------------------------------------------------------------
+// TRAP 3: the 'when' parameter is gone from strategy.entry / exit / order /
+// close. 'strategy.entry("L", strategy.long, when = cond)' becomes
+// 'if cond' followed by 'strategy.entry("L", strategy.long)' on the next line.
+// Shown in the table only; this script is an indicator.
+// ---------------------------------------------------------------------------
+
+plot(emaEveryBar, "EMA computed every bar", color = color.new(#2962FF, 0), linewidth = 2)
+plot(skippedEma, "EMA computed only on up bars (the trap)", color = color.new(#FF6D00, 0), linewidth = 1, style = plot.style_linebr)
+plotshape(showMarks and differs, "Versions disagree", shape.diamond, location.abovebar, color.new(#FF6D00, 0), size = size.tiny)
+
+alertcondition(differs, "Inline and precomputed versions disagree", "TT V6 TRAPS: the inline and precomputed conditions gave different answers on this bar")
+
+pos = switch tablePos
+    "Top left"     => position.top_left
+    "Top right"    => position.top_right
+    "Bottom right" => position.bottom_right
+    => position.bottom_left
+
+var table t = table.new(pos, 2, 5, bgcolor = color.new(#131722, 10), border_width = 1, border_color = color.new(#787B86, 50))
+
+if barstate.islast
+    float pct = counted > 0 ? 100.0 * disagree / counted : 0.0
+    string crossText = lastCross == 1 ? "up" : lastCross == -1 ? "down" : "none yet"
+    color txt = color.white
+    table.cell(t, 0, 0, "Taught to Trade - v6 Migration Traps", text_color = txt, text_size = size.small)
+    table.cell(t, 1, 0, "", text_color = txt)
+    table.merge_cells(t, 0, 0, 1, 0)
+    table.cell(t, 0, 1, "1  and / or short-circuit", text_color = txt, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 1, 1, "inline vs precomputed differ on " + str.tostring(disagree) + " of " + str.tostring(counted) + " bars (" + str.tostring(pct, "#.#") + "%)", text_color = txt, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 0, 2, "2  bool cannot be na", text_color = txt, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 1, 2, "last cross of the EMA: " + crossText + " (kept in an int: 0, 1, -1)", text_color = txt, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 0, 3, "3  'when' removed", text_color = txt, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 1, 3, "wrap strategy.entry / exit / close in an if block", text_color = txt, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 0, 4, "Education only. Not a trading signal.", text_color = color.new(#B2B5BE, 0), text_size = size.tiny)
+    table.cell(t, 1, 4, "", text_color = txt)
+    table.merge_cells(t, 0, 4, 1, 4)

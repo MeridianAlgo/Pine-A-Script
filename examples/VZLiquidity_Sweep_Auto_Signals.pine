@@ -1,0 +1,96 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © MarketWarriorXAU
+
+
+//@version=6
+indicator("LEO | Liquidity Sweep Auto Signals", shorttitle="LEO Liquidity Sweep", overlay=true, max_labels_count=500, max_lines_count=100)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// INPUT SETTINGS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+group1 = "Liquidity Settings"
+pivotLength = input.int(5, "Swing Detection Length", minval=2, maxval=50, group=group1)
+showLevels = input.bool(true, "Show Liquidity Levels", group=group1)
+showSignals = input.bool(true, "Show Buy/Sell Signals", group=group1)
+
+group2 = "Signal Settings"
+wickFilter = input.bool(true, "Require Wick Rejection", group=group2)
+minWickRatio = input.float(0.30, "Minimum Wick Ratio", minval=0.05, maxval=0.90, step=0.05, group=group2)
+
+group3 = "Visual Settings"
+buyColor = input.color(color.rgb(0, 200, 130), "Buy Color", group=group3)
+sellColor = input.color(color.rgb(230, 55, 65), "Sell Color", group=group3)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// SWING DETECTION
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+pivotHigh = ta.pivothigh(high, pivotLength, pivotLength)
+pivotLow  = ta.pivotlow(low, pivotLength, pivotLength)
+
+var float lastSwingHigh = na
+var float lastSwingLow = na
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// LIQUIDITY SWEEP DETECTION
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+candleRange = math.max(high - low, syminfo.mintick)
+
+upperWick = high - math.max(open, close)
+lowerWick = math.min(open, close) - low
+
+upperRatio = upperWick / candleRange
+lowerRatio = lowerWick / candleRange
+
+bearishSweep = not na(lastSwingHigh) and high > lastSwingHigh and close < lastSwingHigh
+bullishSweep = not na(lastSwingLow) and low < lastSwingLow and close > lastSwingLow
+
+// Wick rejection confirmation
+bearishConfirmed = bearishSweep and (not wickFilter or upperRatio >= minWickRatio)
+bullishConfirmed = bullishSweep and (not wickFilter or lowerRatio >= minWickRatio)
+
+// Confirm signals only after candle closes
+sellSignal = bearishConfirmed and barstate.isconfirmed
+buySignal = bullishConfirmed and barstate.isconfirmed
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// LIQUIDITY LEVEL MANAGEMENT
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+if sellSignal
+    lastSwingHigh := na
+
+if buySignal
+    lastSwingLow := na
+
+if not na(pivotHigh)
+    lastSwingHigh := pivotHigh
+
+if not na(pivotLow)
+    lastSwingLow := pivotLow
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// LIQUIDITY LEVEL VISUALIZATION
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+plot(showLevels ? lastSwingHigh : na, "Swing High Liquidity", color=color.new(sellColor, 30), linewidth=1, style=plot.style_stepline)
+
+plot(showLevels ? lastSwingLow : na, "Swing Low Liquidity", color=color.new(buyColor, 30), linewidth=1, style=plot.style_stepline)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// BUY & SELL SIGNALS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+plotshape(showSignals and buySignal, title="BUY Signal", style=shape.labelup, location=location.belowbar, color=buyColor, text="BUY", textcolor=color.white, size=size.small)
+
+plotshape(showSignals and sellSignal, title="SELL Signal", style=shape.labeldown, location=location.abovebar, color=sellColor, text="SELL", textcolor=color.white, size=size.small)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ALERT CONDITIONS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+alertcondition(buySignal, title="LEO BUY Signal", message="LEO XAUTrading: Bullish Liquidity Sweep BUY Signal on {{ticker}} | Price: {{close}}")
+
+alertcondition(sellSignal, title="LEO SELL Signal", message="LEO XAUTrading: Bearish Liquidity Sweep SELL Signal on {{ticker}} | Price: {{close}}")

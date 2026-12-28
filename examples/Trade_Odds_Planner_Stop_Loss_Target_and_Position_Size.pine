@@ -1,0 +1,409 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © thescalpeltrader
+//@version=6
+indicator("Trade Odds Planner: Stop Loss, Target & Position Size with Hit Probability", shorttitle = "Trade Odds Planner", overlay = true, max_lines_count = 60, max_labels_count = 60, max_boxes_count = 10)
+
+// ───────── Inputs ─────────
+grpT     = "Trade (click entry, then stop)"
+entryIn  = input.price(0.0, "Entry",     confirm = true, group = grpT, display = display.none)
+stopIn   = input.price(0.0, "Stop loss", confirm = true, group = grpT, display = display.none)
+useClose = input.bool(false, "Use the last close as entry instead", group = grpT, display = display.none)
+
+grpS     = "Position size"
+capital  = input.float(100000, "Capital", minval = 0, group = grpS, display = display.none)
+riskMode = input.string("% of capital", "Risk per trade", options = ["% of capital", "Fixed amount"], group = grpS, display = display.none)
+riskPct  = input.float(1.0, "Risk %", minval = 0.05, maxval = 20, step = 0.05, group = grpS, display = display.none)
+riskAmt  = input.float(1000, "Fixed risk amount", minval = 0, group = grpS, display = display.none)
+lotIn    = input.float(0, "Units per lot / contract (0 = auto)", minval = 0, group = grpS, tooltip = "Auto: Delta Exchange BTC 0.001 and ETH 0.01 per contract; futures use the symbol's point value; anything else is sized in units. For Indian F&O enter the current exchange lot size.", display = display.none)
+
+grpO     = "Odds from this chart's history"
+lookback = input.int(3000, "Bars analysed", minval = 500, maxval = 4500, group = grpO, display = display.none)
+H        = input.int(100, "Max bars to wait for target or stop", minval = 20, maxval = 300, group = grpO, display = display.none)
+
+grpD     = "Display"
+showZone = input.bool(true, "Risk and reward zones", group = grpD, display = display.none)
+ext      = input.int(30, "Zone length (bars to the right)", minval = 5, maxval = 200, group = grpD, display = display.none)
+showLbl  = input.bool(true, "Labels on the levels", group = grpD, display = display.none)
+showTbl  = input.bool(true, "Trade card (table)", group = grpD, display = display.none)
+tblPos   = input.string("Top right", "Table position", options = ["Top right", "Top left", "Bottom right", "Bottom left", "Middle right"], group = grpD, display = display.none)
+txtSz    = input.string("Normal", "Text size", options = ["Small", "Normal", "Large"], group = grpD, display = display.none)
+
+// ───────── Colours ─────────
+cGreen = #00E676
+cRed   = #FF5252
+cSky   = #40C4FF
+cPink  = #EA80FC
+cAmber = #FFC400
+cWhite = #FFFFFF
+cLbl   = #FFD54F
+cHdr   = #1C2A4D
+cBg    = #0E1117
+
+// ───────── History engine ─────────
+// Every bar in the window is a hypothetical entry at its close, long and short, with a stop 1.5 ATR away.
+// Target-first odds barely depend on the stop size (tested), so one reference stop serves every planned stop.
+atr  = ta.atr(14)
+kRef = 1.5
+inWin = bar_index >= last_bar_index - lookback and not na(atr)
+
+var tE   = array.new_float()
+var tA   = array.new_float()
+var tAge = array.new_int()
+var tLr  = array.new_int()
+var tLd  = array.new_bool()
+var tSr  = array.new_int()
+var tSd  = array.new_bool()
+var winL = array.new_int(3, 0)
+var losL = array.new_int(3, 0)
+var winS = array.new_int(3, 0)
+var losS = array.new_int(3, 0)
+var wtL1 = array.new_float()
+var wtL2 = array.new_float()
+var wtL3 = array.new_float()
+var wtS1 = array.new_float()
+var wtS2 = array.new_float()
+var wtS3 = array.new_float()
+
+recWin(bool isL, int r, float bars) =>
+    if isL
+        array.set(winL, r, array.get(winL, r) + 1)
+        if r == 0
+            array.push(wtL1, bars)
+        else if r == 1
+            array.push(wtL2, bars)
+        else
+            array.push(wtL3, bars)
+    else
+        array.set(winS, r, array.get(winS, r) + 1)
+        if r == 0
+            array.push(wtS1, bars)
+        else if r == 1
+            array.push(wtS2, bars)
+        else
+            array.push(wtS3, bars)
+
+nOpen = array.size(tE)
+if nOpen > 0
+    for i = nOpen - 1 to 0
+        e   = array.get(tE, i)
+        d   = kRef * array.get(tA, i)
+        ag  = array.get(tAge, i) + 1
+        array.set(tAge, i, ag)
+        // long side
+        if not array.get(tLd, i)
+            lr = array.get(tLr, i)
+            if low <= e - d
+                for r = lr to 2
+                    array.set(losL, r, array.get(losL, r) + 1)
+                array.set(tLd, i, true)
+            else
+                while lr < 3 and high >= e + (lr + 1) * d
+                    recWin(true, lr, ag)
+                    lr += 1
+                array.set(tLr, i, lr)
+                if lr == 3
+                    array.set(tLd, i, true)
+        // short side
+        if not array.get(tSd, i)
+            sr = array.get(tSr, i)
+            if high >= e + d
+                for r = sr to 2
+                    array.set(losS, r, array.get(losS, r) + 1)
+                array.set(tSd, i, true)
+            else
+                while sr < 3 and low <= e - (sr + 1) * d
+                    recWin(false, sr, ag)
+                    sr += 1
+                array.set(tSr, i, sr)
+                if sr == 3
+                    array.set(tSd, i, true)
+        if (array.get(tLd, i) and array.get(tSd, i)) or ag >= H
+            array.remove(tE, i)
+            array.remove(tA, i)
+            array.remove(tAge, i)
+            array.remove(tLr, i)
+            array.remove(tLd, i)
+            array.remove(tSr, i)
+            array.remove(tSd, i)
+
+// Noise engine: how far price went against an entry within 5, 10 and 20 bars, in ATR units
+kGrid = array.from(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0)
+var nE   = array.new_float()
+var nA   = array.new_float()
+var nAge = array.new_int()
+var nMin = array.new_float()
+var nMax = array.new_float()
+var hitL = array.new_int(27, 0)
+var hitS = array.new_int(27, 0)
+var cntN = array.new_int(3, 0)
+
+mOpen = array.size(nE)
+if mOpen > 0
+    for i = mOpen - 1 to 0
+        ag = array.get(nAge, i) + 1
+        array.set(nAge, i, ag)
+        mn = math.min(array.get(nMin, i), low)
+        mx = math.max(array.get(nMax, i), high)
+        array.set(nMin, i, mn)
+        array.set(nMax, i, mx)
+        cp = ag == 5 ? 0 : ag == 10 ? 1 : ag == 20 ? 2 : -1
+        if cp >= 0
+            e = array.get(nE, i)
+            a = array.get(nA, i)
+            array.set(cntN, cp, array.get(cntN, cp) + 1)
+            for k = 0 to 8
+                kk = array.get(kGrid, k)
+                if e - mn >= kk * a
+                    array.set(hitL, k * 3 + cp, array.get(hitL, k * 3 + cp) + 1)
+                if mx - e >= kk * a
+                    array.set(hitS, k * 3 + cp, array.get(hitS, k * 3 + cp) + 1)
+        if ag >= 20
+            array.remove(nE, i)
+            array.remove(nA, i)
+            array.remove(nAge, i)
+            array.remove(nMin, i)
+            array.remove(nMax, i)
+
+if inWin and bar_index < last_bar_index
+    array.push(tE, close)
+    array.push(tA, atr)
+    array.push(tAge, 0)
+    array.push(tLr, 0)
+    array.push(tLd, false)
+    array.push(tSr, 0)
+    array.push(tSd, false)
+    array.push(nE, close)
+    array.push(nA, atr)
+    array.push(nAge, 0)
+    array.push(nMin, close)
+    array.push(nMax, close)
+
+// Swing points for the obstacle check
+ph = ta.pivothigh(high, 5, 5)
+pl = ta.pivotlow(low, 5, 5)
+var pH = array.new_float()
+var pL = array.new_float()
+if not na(ph)
+    array.push(pH, ph)
+    if array.size(pH) > 40
+        array.shift(pH)
+if not na(pl)
+    array.push(pL, pl)
+    if array.size(pL) > 40
+        array.shift(pL)
+
+sma50 = ta.sma(close, 50)
+fMed(array<float> a) => array.size(a) > 0 ? array.median(a) : na
+
+// ───────── The planned trade ─────────
+entry  = useClose or entryIn == 0 ? close : entryIn
+stopPx = stopIn == 0 ? entry - 1.5 * atr : stopIn
+isLong = stopPx < entry
+risk   = math.abs(entry - stopPx)
+dirS   = isLong ? 1.0 : -1.0
+t1 = entry + dirS * risk
+t2 = entry + dirS * 2 * risk
+t3 = entry + dirS * 3 * risk
+
+alertcondition(isLong ? low <= stopPx : high >= stopPx, "Stop touched", "Trade Odds Planner: stop touched on {{ticker}}")
+alertcondition(isLong ? high >= t1 : low <= t1, "Target 1R reached", "Trade Odds Planner: 1R reached on {{ticker}}")
+alertcondition(isLong ? high >= t2 : low <= t2, "Target 2R reached", "Trade Odds Planner: 2R reached on {{ticker}}")
+alertcondition(isLong ? high >= t3 : low <= t3, "Target 3R reached", "Trade Odds Planner: 3R reached on {{ticker}}")
+
+// ───────── Helpers ─────────
+fInterp(float k, array<float> ks, array<float> vals) =>
+    float res = na
+    n = array.size(ks)
+    if k <= array.get(ks, 0)
+        res := array.get(vals, 0)
+    else if k >= array.get(ks, n - 1)
+        res := array.get(vals, n - 1)
+    else
+        for i = 0 to n - 2
+            k0 = array.get(ks, i)
+            k1 = array.get(ks, i + 1)
+            if k >= k0 and k <= k1
+                res := array.get(vals, i) + (array.get(vals, i + 1) - array.get(vals, i)) * (k - k0) / (k1 - k0)
+                break
+    res
+
+noiseRates(bool isL, int cp) =>
+    vals = array.new_float()
+    c = array.get(cntN, cp)
+    for k = 0 to 8
+        h = isL ? array.get(hitL, k * 3 + cp) : array.get(hitS, k * 3 + cp)
+        array.push(vals, c > 0 ? 100.0 * h / c : na)
+    vals
+
+fPct(float x) => na(x) ? "--" : str.tostring(math.round(x)) + "%"
+fPx(float x) => str.tostring(x, format.mintick)
+fNum(float x) => str.tostring(x, "#,###.##")
+
+// ───────── Draw on the last bar ─────────
+var box   bRisk = na
+var box   bRew  = na
+var line  lE = na
+var line  lS = na
+var line  l1 = na
+var line  l2 = na
+var line  l3 = na
+var label kE = na
+var label kS = na
+var label k1 = na
+var label k2 = na
+var label k3 = na
+
+pos = tblPos == "Top left" ? position.top_left : tblPos == "Bottom right" ? position.bottom_right : tblPos == "Bottom left" ? position.bottom_left : tblPos == "Middle right" ? position.middle_right : position.top_right
+sz  = txtSz == "Small" ? size.small : txtSz == "Large" ? size.large : size.normal
+var table t = table.new(pos, 4, 18, bgcolor = cBg, frame_color = cHdr, frame_width = 1, border_color = cHdr, border_width = 1)
+
+if barstate.islast
+    box.delete(bRisk)
+    box.delete(bRew)
+    line.delete(lE)
+    line.delete(lS)
+    line.delete(l1)
+    line.delete(l2)
+    line.delete(l3)
+    label.delete(kE)
+    label.delete(kS)
+    label.delete(k1)
+    label.delete(k2)
+    label.delete(k3)
+    table.clear(t, 0, 0, 3, 17)
+
+    // odds
+    pW = array.new_float()
+    nW = array.new_int()
+    tm = array.new_float()
+    for r = 0 to 2
+        w = isLong ? array.get(winL, r) : array.get(winS, r)
+        l = isLong ? array.get(losL, r) : array.get(losS, r)
+        n = w + l
+        pHist = n > 0 ? 100.0 * w / n : na
+        pForm = 100.0 / (r + 2)
+        array.push(pW, na(pHist) ? pForm : 0.5 * pHist + 0.5 * pForm)
+        array.push(nW, n)
+    array.push(tm, isLong ? fMed(wtL1) : fMed(wtS1))
+    array.push(tm, isLong ? fMed(wtL2) : fMed(wtS2))
+    array.push(tm, isLong ? fMed(wtL3) : fMed(wtS3))
+
+    kUser = atr > 0 ? risk / atr : na
+    nz5  = fInterp(nz(kUser, 1.5), kGrid, noiseRates(isLong, 0))
+    nz10 = fInterp(nz(kUser, 1.5), kGrid, noiseRates(isLong, 1))
+    nz20 = fInterp(nz(kUser, 1.5), kGrid, noiseRates(isLong, 2))
+
+    // position size
+    isDelta = syminfo.prefix == "DELTAIN"
+    lot = lotIn > 0 ? lotIn : isDelta and str.contains(syminfo.ticker, "BTC") ? 0.001 : isDelta and str.contains(syminfo.ticker, "ETH") ? 0.01 : syminfo.pointvalue
+    riskMoney = riskMode == "% of capital" ? capital * riskPct / 100 : riskAmt
+    perLot = risk * lot
+    lots = perLot > 0 ? math.floor(riskMoney / perLot) : 0
+    cur = syminfo.currency == "NONE" ? "" : " " + syminfo.currency
+    unitWord = lotIn > 0 or isDelta or syminfo.pointvalue != 1 ? " lots/contracts" : " units"
+
+    // obstacles between entry and 3R
+    string obs = ""
+    float nearSw = na
+    if isLong
+        for i = 0 to math.max(array.size(pH) - 1, 0)
+            if array.size(pH) > 0
+                v = array.get(pH, i)
+                if v > entry and v < t3 and (na(nearSw) or v < nearSw)
+                    nearSw := v
+    else
+        for i = 0 to math.max(array.size(pL) - 1, 0)
+            if array.size(pL) > 0
+                v = array.get(pL, i)
+                if v < entry and v > t3 and (na(nearSw) or v > nearSw)
+                    nearSw := v
+    stepRN = math.pow(10, math.floor(math.log10(entry)) - 1)
+    rn = isLong ? math.ceil(entry / stepRN) * stepRN : math.floor(entry / stepRN) * stepRN
+    rnIn = isLong ? (rn > entry and rn < t3) : (rn < entry and rn > t3)
+    if not na(nearSw)
+        obs := "Swing " + (isLong ? "high " : "low ") + fPx(nearSw) + " at " + str.tostring(math.abs(nearSw - entry) / risk, "#.#") + "R"
+    if rnIn
+        obs := obs + (obs == "" ? "" : "\n") + "Round " + fNum(rn) + " at " + str.tostring(math.abs(rn - entry) / risk, "#.#") + "R"
+    if obs == ""
+        obs := "None found before 3R"
+
+    x1 = bar_index
+    x2 = bar_index + ext
+    if risk > 0
+        if showZone
+            bRisk := box.new(x1, isLong ? entry : stopPx, x2, isLong ? stopPx : entry, border_color = color.new(cRed, 60), bgcolor = color.new(cRed, 85))
+            bRew  := box.new(x1, isLong ? t3 : entry, x2, isLong ? entry : t3, border_color = color.new(cGreen, 70), bgcolor = color.new(cGreen, 90))
+        lE := line.new(x1, entry, x2, entry, color = cWhite, width = 2)
+        lS := line.new(x1, stopPx, x2, stopPx, color = cRed, width = 2)
+        l1 := line.new(x1, t1, x2, t1, color = color.new(cGreen, 40), width = 1, style = line.style_dashed)
+        l2 := line.new(x1, t2, x2, t2, color = color.new(cGreen, 20), width = 1, style = line.style_dashed)
+        l3 := line.new(x1, t3, x2, t3, color = cGreen, width = 2)
+        if showLbl
+            kE := label.new(x2, entry, (isLong ? "LONG " : "SHORT ") + "entry " + fPx(entry), style = label.style_label_left, color = color.new(cBg, 10), textcolor = cWhite, size = size.small)
+            kS := label.new(x2, stopPx, "Stop " + fPx(stopPx) + " · " + str.tostring(kUser, "#.#") + " ATR · noise hits " + fPct(nz10) + " in 10 bars", style = label.style_label_left, color = color.new(cBg, 10), textcolor = cRed, size = size.small)
+            k1 := label.new(x2, t1, "1R " + fPx(t1) + " · " + fPct(array.get(pW, 0)) + " first", style = label.style_label_left, color = color.new(cBg, 10), textcolor = cGreen, size = size.small)
+            k2 := label.new(x2, t2, "2R " + fPx(t2) + " · " + fPct(array.get(pW, 1)) + " first", style = label.style_label_left, color = color.new(cBg, 10), textcolor = cGreen, size = size.small)
+            k3 := label.new(x2, t3, "3R " + fPx(t3) + " · " + fPct(array.get(pW, 2)) + " first", style = label.style_label_left, color = color.new(cBg, 10), textcolor = cGreen, size = size.small)
+
+    if showTbl
+        sideCol = isLong ? cGreen : cRed
+        table.cell(t, 0, 0, "TRADE ODDS PLANNER · " + (isLong ? "LONG" : "SHORT") + " · " + syminfo.ticker, bgcolor = cHdr, text_color = sideCol, text_size = sz)
+        table.merge_cells(t, 0, 0, 3, 0)
+        if risk <= 0
+            table.cell(t, 0, 1, "Set a stop different from the entry", text_color = cRed, text_size = sz)
+            table.merge_cells(t, 0, 1, 3, 1)
+        else
+            table.cell(t, 0, 1, "Entry", text_color = cLbl, text_size = sz, text_halign = text.align_left)
+            table.cell(t, 1, 1, fPx(entry), text_color = cWhite, text_size = sz)
+            table.merge_cells(t, 1, 1, 3, 1)
+            table.cell(t, 0, 2, "Stop", text_color = cLbl, text_size = sz, text_halign = text.align_left)
+            table.cell(t, 1, 2, fPx(stopPx) + "  (" + str.tostring(kUser, "#.#") + " ATR)", text_color = cRed, text_size = sz)
+            table.merge_cells(t, 1, 2, 3, 2)
+            table.cell(t, 0, 3, "Size", text_color = cLbl, text_size = sz, text_halign = text.align_left)
+            table.cell(t, 1, 3, str.tostring(lots, "#,###.###") + unitWord + " · risk " + fNum(lots * perLot) + cur, text_color = lots > 0 ? cWhite : cAmber, text_size = sz)
+            table.merge_cells(t, 1, 3, 3, 3)
+
+            table.cell(t, 0, 4, "Target", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            table.cell(t, 1, 4, "Price", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            table.cell(t, 2, 4, "Hit before stop", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            table.cell(t, 3, 4, "Typical time", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            tp = array.from(t1, t2, t3)
+            for r = 0 to 2
+                table.cell(t, 0, 5 + r, str.tostring(r + 1) + "R", text_color = cGreen, text_size = sz)
+                table.cell(t, 1, 5 + r, fPx(array.get(tp, r)), text_color = cWhite, text_size = sz)
+                table.cell(t, 2, 5 + r, fPct(array.get(pW, r)), text_color = cGreen, text_size = sz)
+                tmv = array.get(tm, r)
+                table.cell(t, 3, 5 + r, na(tmv) ? "--" : "~" + str.tostring(math.round(tmv)) + " bars", text_color = cWhite, text_size = sz)
+
+            table.cell(t, 0, 8, "Stop hit by noise", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            table.cell(t, 1, 8, "in 5 bars", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            table.cell(t, 2, 8, "in 10 bars", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            table.cell(t, 3, 8, "in 20 bars", bgcolor = cHdr, text_color = cLbl, text_size = sz)
+            table.cell(t, 0, 9, "Your stop " + str.tostring(kUser, "#.#") + " ATR", text_color = cSky, text_size = sz, text_halign = text.align_left)
+            table.cell(t, 1, 9, fPct(nz5), text_color = cSky, text_size = sz)
+            table.cell(t, 2, 9, fPct(nz10), text_color = cSky, text_size = sz)
+            table.cell(t, 3, 9, fPct(nz20), text_color = cSky, text_size = sz)
+            r5  = noiseRates(isLong, 0)
+            r10 = noiseRates(isLong, 1)
+            r20 = noiseRates(isLong, 2)
+            ks  = array.from(1.0, 1.5, 2.0, 3.0)
+            for j = 0 to 3
+                kk = array.get(ks, j)
+                table.cell(t, 0, 10 + j, str.tostring(kk) + " ATR", text_color = cLbl, text_size = sz, text_halign = text.align_left)
+                table.cell(t, 1, 10 + j, fPct(fInterp(kk, kGrid, r5)), text_color = cWhite, text_size = sz)
+                table.cell(t, 2, 10 + j, fPct(fInterp(kk, kGrid, r10)), text_color = cWhite, text_size = sz)
+                table.cell(t, 3, 10 + j, fPct(fInterp(kk, kGrid, r20)), text_color = cWhite, text_size = sz)
+
+            table.cell(t, 0, 14, "In the way", text_color = cLbl, text_size = sz, text_halign = text.align_left)
+            table.cell(t, 1, 14, obs, text_color = cAmber, text_size = sz, text_halign = text.align_left)
+            table.merge_cells(t, 1, 14, 3, 14)
+            trendTxt = close > sma50 ? "above SMA 50" : "below SMA 50"
+            table.cell(t, 0, 15, "Trend", text_color = cLbl, text_size = sz, text_halign = text.align_left)
+            table.cell(t, 1, 15, "Price " + trendTxt + " (context only)", text_color = cWhite, text_size = sz, text_halign = text.align_left)
+            table.merge_cells(t, 1, 15, 3, 15)
+            acc = syminfo.type == "stock" ? "±6 pts" : "±2 pts"
+            nTot = array.get(nW, 1)
+            table.cell(t, 0, 16, "Odds: ½ this chart (" + str.tostring(nTot) + " " + (isLong ? "long" : "short") + " cases, last " + str.tostring(lookback) + " bars) + ½ no-edge formula", text_color = cLbl, text_size = size.small)
+            table.merge_cells(t, 0, 16, 3, 16)
+            table.cell(t, 0, 17, "Typical error " + acc + " · history, not a forecast · not a buy or sell call", text_color = cLbl, text_size = size.small)
+            table.merge_cells(t, 0, 17, 3, 17)

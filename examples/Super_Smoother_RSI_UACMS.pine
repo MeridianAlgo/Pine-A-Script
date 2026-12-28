@@ -1,0 +1,83 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © UACMS
+
+//@version=6
+indicator("Super Smoother RSI | UACMS", shorttitle = "Super Smoother RSI | UACMS", overlay = false)
+
+// Signal inputs
+string assetClass = input.string("Stocks & Indexes", "Asset Class", options = ["Stocks & Indexes", "Crypto", "Commodities", "Industrial Metals", "Gold", "Treasuries", "Credit, TIPS & Aggregate Bonds", "Forex"], group = "Asset", tooltip = "Stocks, ETFs and stock indexes use their own, slower length. Every other setting is shared.")
+const string G1 = "Super Smoother"
+const string G2 = "RSI"
+float src       = input.source(close, "Source", group = G1)
+int   smoothLen = input.int(10, "Super Smoother Length", minval = 2, group = G1, tooltip = "Higher is smoother and slower.")
+int   rsiLen    = input.int(20, "RSI Length", minval = 2, group = G2, tooltip = "Used for everything except stocks, ETFs and stock indexes.")
+int   rsiStocks = input.int(35, "RSI Length: Stocks & ETFs", minval = 2, group = G2, tooltip = "Slower, because stocks trend more slowly.")
+float buffer    = input.float(3.0, "Midline Buffer", minval = 0, step = 0.5, group = G2, tooltip = "How far past 50 the RSI has to go for a signal. 3 means long above 53 and short below 47.")
+
+// Ehlers Super Smoother: removes short-term noise with little lag
+superSmoother(float x, simple int len) =>
+    float a  = math.exp(-1.414 * math.pi / len)
+    float c2 = 2 * a * math.cos(1.414 * math.pi / len)
+    float c3 = -a * a
+    float p  = x
+    float s  = na
+    s := na(s[2]) ? p : (1 - c2 - c3) * (p + p[1]) / 2 + c2 * s[1] + c3 * s[2]
+    s
+
+float smoothPrice = superSmoother(src, smoothLen)
+float smoothRsi   = ta.rsi(smoothPrice, assetClass == "Stocks & Indexes" ? rsiStocks : rsiLen)
+
+// Signals
+longcondition  = smoothRsi > 50 + buffer
+shortcondition = smoothRsi < 50 - buffer
+
+// Visual inputs
+const string G3 = "Visuals"
+const string G4 = "Overbought / Oversold (guide only)"
+string palette     = input.string("Classic", "Color Palette", options = ["Classic", "UAlberta", "Ocean", "Royal", "Sunset", "Blue & Orange"], group = G3)
+bool   showCandles = input.bool(true, "Color Candles", group = G3)
+bool   showNeutral = input.bool(false, "Show Neutral Zones?", group = G3, tooltip = "Turns candles gray while the RSI is inside the midline buffer.")
+int    zoneLevel    = input.int(75, "Zone Starts At", minval = 55, maxval = 95, group = G4, tooltip = "Where overbought shading starts. Oversold mirrors it, so 70 also means 30.")
+int    extremeLevel = input.int(85, "Extreme Starts At", minval = 56, maxval = 99, group = G4, tooltip = "An arrow prints when the RSI comes back out of this level. Oversold mirrors it, so 80 also means 20.")
+bool   showArrows   = input.bool(true, "Show Arrows", group = G4)
+
+[bullColor, bearColor] = switch palette
+    "UAlberta"      => [#007c41, #ffdb05]
+    "Ocean"         => [#14d6c4, #ff6b5e]
+    "Royal"         => [#4d8dff, #ec4899]
+    "Sunset"        => [#ffb000, #9b5cff]
+    "Blue & Orange" => [#2f9bff, #ff8c1a]
+    => [color.rgb(0, 200, 0), color.rgb(220, 0, 0)]
+
+// Oscillator
+color lineColor = longcondition ? bullColor : shortcondition ? bearColor : chart.fg_color
+hline(50, "Midline", color = color.gray, linestyle = hline.style_dashed)
+rsiPlot = plot(smoothRsi, "Super Smoother RSI", color = lineColor)
+midPlot = plot(50, "Mid", display = display.none, editable = false)
+fill(rsiPlot, midPlot, math.max(smoothRsi, 50), math.min(smoothRsi, 50), smoothRsi > 50 ? bullColor : color.new(bearColor, 100), smoothRsi > 50 ? color.new(bullColor, 100) : bearColor, "Shading")
+plot(50 + buffer, "Long Threshold", color = bullColor)
+plot(50 - buffer, "Short Threshold", color = bearColor)
+
+// Overbought and oversold zones
+obOuter = plot(100, "Overbought Edge", color = color.new(bearColor, 40))
+obInner = plot(zoneLevel, "Overbought Start", display = display.none, editable = false)
+osInner = plot(100 - zoneLevel, "Oversold Start", display = display.none, editable = false)
+osOuter = plot(0, "Oversold Edge", color = color.new(bullColor, 40))
+fill(obOuter, obInner, 100, zoneLevel, color.new(bearColor, 25), color.new(bearColor, 100), "Overbought Shading")
+fill(osInner, osOuter, 100 - zoneLevel, 0, color.new(bullColor, 100), color.new(bullColor, 25), "Oversold Shading")
+plotshape(ta.crossunder(smoothRsi, extremeLevel) and showArrows, "Overbought Arrow", style = shape.triangledown, location = location.top, color = bearColor, size = size.tiny)
+plotshape(ta.crossover(smoothRsi, 100 - extremeLevel) and showArrows, "Oversold Arrow", style = shape.triangleup, location = location.bottom, color = bullColor, size = size.tiny)
+
+// Candles
+var color candleColor = color.gray
+if longcondition
+    candleColor := bullColor
+else if shortcondition
+    candleColor := bearColor
+else if showNeutral
+    candleColor := color.gray
+plotcandle(showCandles ? open : na, high, low, close, "Candles", color = candleColor, wickcolor = candleColor, bordercolor = candleColor, force_overlay = true)
+
+// Alerts
+alertcondition(longcondition, "Long", "Long: {{exchange}}:{{ticker}}")
+alertcondition(shortcondition, "Short", "Short: {{exchange}}:{{ticker}}")
