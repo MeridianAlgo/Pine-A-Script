@@ -1,0 +1,48 @@
+//@version=6
+indicator("Abdeefx CISD Lines Only", shorttitle="Abdeefx CISD", overlay=true, max_lines_count=500)
+
+// ── Inputs ────────────────────────────────────────────────
+showBull  = input.bool(true, "Show bullish CISD lines")
+showBear  = input.bool(true, "Show bearish CISD lines")
+bullCol   = input.color(#00c853, "Bullish color")
+bearCol   = input.color(#ff1744, "Bearish color")
+styleIn   = input.string("Solid", "Line style", options=["Solid", "Dashed", "Dotted"])
+widthIn   = input.int(2, "Line width", minval=1, maxval=4)
+useClose  = input.bool(true, "Break must be a candle close (off = wick)")
+
+lStyle = switch styleIn
+    "Dashed" => line.style_dashed
+    "Dotted" => line.style_dotted
+    => line.style_solid
+
+// ── State ─────────────────────────────────────────────────
+var int   seq     = 0     // -1 = down-close series, 1 = up-close series
+var float bearLvl = na    // open of first candle of latest down series (bullish CISD level)
+var int   bearBar = na
+var float bullLvl = na    // open of first candle of latest up series (bearish CISD level)
+var int   bullBar = na
+
+// ── Break detection ───────────────────────────────────────
+upBreak   = useClose ? close : high
+downBreak = useClose ? close : low
+
+if not na(bearLvl) and upBreak > bearLvl
+    if showBull
+        line.new(bearBar, bearLvl, bar_index, bearLvl, color=bullCol, style=lStyle, width=widthIn)
+    bearLvl := na
+
+if not na(bullLvl) and downBreak < bullLvl
+    if showBear
+        line.new(bullBar, bullLvl, bar_index, bullLvl, color=bearCol, style=lStyle, width=widthIn)
+    bullLvl := na
+
+// ── Series tracking ───────────────────────────────────────
+if close < open and seq != -1
+    seq     := -1
+    bearLvl := open
+    bearBar := bar_index
+
+if close > open and seq != 1
+    seq     := 1
+    bullLvl := open
+    bullBar := bar_index

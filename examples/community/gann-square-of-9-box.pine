@@ -1,0 +1,126 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Gann Square of 9 Box", shorttitle="Gann Sq9", overlay=true, max_bars_back=500, max_boxes_count=500)
+
+// ─── INPUTS ───────────────────────────────────────────────────
+tf        = input.timeframe("D", "Timeframe")
+geriGit   = input.int(10, "Box History",  minval=1, maxval=50)
+bordColor = input.color(color.new(color.gray, 20), "Border Color")
+anchor    = input.string("Low", "Anchor Point", options=["Low", "High", "Mid"])
+
+// ─── COLORS ───────────────────────────────────────────────────
+// Levels above anchor: resistance zones
+// Levels below anchor: support zones
+cR4 = color.new(color.red,    75)  // Strongest resistance
+cR3 = color.new(color.orange, 75)
+cR2 = color.new(color.yellow, 75)
+cR1 = color.new(color.green,  65)  // Weak resistance / base
+cS1 = color.new(color.green,  65)  // Weak support / base
+cS2 = color.new(color.blue,   75)
+cS3 = color.new(color.purple, 75)
+cS4 = color.new(#4a0080,      75)  // Strongest support
+
+// ─── DATA ─────────────────────────────────────────────────────
+dHigh  = request.security(syminfo.tickerid, tf, high[1],  lookahead=barmerge.lookahead_on)
+dLow   = request.security(syminfo.tickerid, tf, low[1],   lookahead=barmerge.lookahead_on)
+dTime  = request.security(syminfo.tickerid, tf, time,     lookahead=barmerge.lookahead_on)
+
+isNewDay = ta.change(dTime) != 0
+
+// ─── GANN SQUARE OF 9 CALCULATION ────────────────────────────
+// Formula: new_level = (√base ± step)²
+// Step = 0.25 per 90° (full cycle = 1.0 = 360°)
+f_sq9(h, l) =>
+    base  = anchor == "Low" ? l : anchor == "High" ? h : (h + l) / 2
+    sq    = math.sqrt(base)
+    step  = 0.25  // 90° increment
+
+    // 4 levels up (resistance)
+    r1 = math.pow(sq + step * 1, 2)
+    r2 = math.pow(sq + step * 2, 2)
+    r3 = math.pow(sq + step * 3, 2)
+    r4 = math.pow(sq + step * 4, 2)
+
+    // 4 levels down (support)
+    s1 = math.pow(math.max(sq - step * 1, 0), 2)
+    s2 = math.pow(math.max(sq - step * 2, 0), 2)
+    s3 = math.pow(math.max(sq - step * 3, 0), 2)
+    s4 = math.pow(math.max(sq - step * 4, 0), 2)
+
+    [base, r1, r2, r3, r4, s1, s2, s3, s4]
+
+// ─── ARRAYS ───────────────────────────────────────────────────
+var box[] bR4 = array.new_box()
+var box[] bR3 = array.new_box()
+var box[] bR2 = array.new_box()
+var box[] bR1 = array.new_box()
+var box[] bS1 = array.new_box()
+var box[] bS2 = array.new_box()
+var box[] bS3 = array.new_box()
+var box[] bS4 = array.new_box()
+
+f_clean(arr, maks) =>
+    while array.size(arr) > maks
+        box.delete(array.shift(arr))
+
+f_close(arr, idx) =>
+    if array.size(arr) >= 2
+        box.set_right(array.get(arr, array.size(arr) - 2), idx)
+
+f_update(arr, top, bot, idx) =>
+    if array.size(arr) > 0
+        b = array.get(arr, array.size(arr) - 1)
+        box.set_top(b,    math.max(top, bot))
+        box.set_bottom(b, math.min(top, bot))
+        box.set_right(b,  idx + 1)
+
+f_add(arr, left, top, bot, col) =>
+    array.push(arr, box.new(left, math.max(top, bot), left+1, math.min(top, bot),
+         border_color=bordColor, border_width=1, bgcolor=col))
+
+// ─── NEW PERIOD ───────────────────────────────────────────────
+if isNewDay
+    sol = bar_index
+    bH  = dHigh
+    bL  = dLow
+
+    if not na(bH) and not na(bL) and bH > bL
+        [base, r1, r2, r3, r4, s1, s2, s3, s4] = f_sq9(bH, bL)
+
+        f_add(bR4, sol, r4,   r3,   cR4)
+        f_add(bR3, sol, r3,   r2,   cR3)
+        f_add(bR2, sol, r2,   r1,   cR2)
+        f_add(bR1, sol, r1,   base, cR1)
+        f_add(bS1, sol, base, s1,   cS1)
+        f_add(bS2, sol, s1,   s2,   cS2)
+        f_add(bS3, sol, s2,   s3,   cS3)
+        f_add(bS4, sol, s3,   s4,   cS4)
+
+        f_close(bR4, bar_index), f_close(bR3, bar_index)
+        f_close(bR2, bar_index), f_close(bR1, bar_index)
+        f_close(bS1, bar_index), f_close(bS2, bar_index)
+        f_close(bS3, bar_index), f_close(bS4, bar_index)
+
+        f_clean(bR4, geriGit), f_clean(bR3, geriGit)
+        f_clean(bR2, geriGit), f_clean(bR1, geriGit)
+        f_clean(bS1, geriGit), f_clean(bS2, geriGit)
+        f_clean(bS3, geriGit), f_clean(bS4, geriGit)
+
+// ─── UPDATE ACTIVE BOX ────────────────────────────────────────
+if array.size(bR4) > 0
+    aH = dHigh
+    aL = dLow
+
+    if not na(aH) and not na(aL) and aH > aL
+        [base, r1, r2, r3, r4, s1, s2, s3, s4] = f_sq9(aH, aL)
+
+        f_update(bR4, r4,   r3,   bar_index)
+        f_update(bR3, r3,   r2,   bar_index)
+        f_update(bR2, r2,   r1,   bar_index)
+        f_update(bR1, r1,   base, bar_index)
+        f_update(bS1, base, s1,   bar_index)
+        f_update(bS2, s1,   s2,   bar_index)
+        f_update(bS3, s2,   s3,   bar_index)
+        f_update(bS4, s3,   s4,   bar_index)

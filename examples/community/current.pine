@@ -1,0 +1,498 @@
+//@version=6
+// ╔══════════════════════════════════════════════════════════════════════════╗
+// ║  Current — Structure · Zones · Momentum · Events                         ║
+// ║                                                                          ║
+// ║  Market structure (BOS/CHoCH) + supply/demand zones + a momentum wave    ║
+// ║  painted onto the candles + an event layer (earnings, FOMC/CPI/jobs,     ║
+// ║  unusual-activity detection) + dashboard + alerts. One overlay.          ║
+// ║                                                                          ║
+// ║  Author: Sai Maruvada · License: MPL-2.0                                 ║
+// ║  Repo: github.com/himagna16/current-indicator                            ║
+// ║                                                                          ║
+// ║  Non-repainting stance: swings confirm `Swing length` bars after the     ║
+// ║  actual pivot, and break/flip signals only fire on confirmed closes.     ║
+// ║  Slightly late by design — signals never appear and then vanish.         ║
+// ╚══════════════════════════════════════════════════════════════════════════╝
+indicator("Current — Structure · Zones · Momentum · Events", shorttitle="Current", overlay=true, max_boxes_count=500, max_labels_count=500, max_lines_count=500)
+
+// ═══════════════════════════════ INPUTS ═════════════════════════════════════
+
+// — Appearance (declared first so every module below can use the palette) —
+G_APP = "Appearance"
+colBull    = input.color(#2DD4BF, "Bull", group=G_APP, inline="pal1")
+colBear    = input.color(#FB7185, "Bear", group=G_APP, inline="pal1")
+colNeutral = input.color(#64748B, "Neutral", group=G_APP, inline="pal1")
+colWarn    = input.color(#F59E0B, "Events", group=G_APP, inline="pal2")
+colInfo    = input.color(#A78BFA, "Anomaly", group=G_APP, inline="pal2", tooltip="Bull/bear drive candles, zones and structure. Events colors FOMC/CPI/jobs markers, divergences and the squeeze strip. Anomaly colors unusual-activity diamonds.")
+atrLen     = input.int(14, "ATR length", minval=1, group=G_APP, tooltip="Shared volatility yardstick: label offsets, zone height cap, momentum normalization.")
+volLen     = input.int(20, "Volume average length", minval=1, group=G_APP, tooltip="Lookback for relative volume (zone strength tags, anomaly detection, dashboard).")
+
+// — Market structure —
+G_STR = "Market structure"
+showStructure = input.bool(true, "Break lines (BOS / CHoCH)", group=G_STR, tooltip="BOS = trend-continuation break (dashed). CHoCH = first break against the prevailing trend (solid) — the early reversal warning.")
+showSwings    = input.bool(true, "Swing labels (HH / HL / LH / LL)", group=G_STR)
+pivLen        = input.int(12, "Swing length", minval=2, group=G_STR, tooltip="Bars on each side needed to confirm a swing. Bigger = larger, slower structure. A swing is only confirmed this many bars after it forms — the non-repaint tradeoff.")
+maxMarks      = input.int(40, "Max structure drawings kept", minval=4, maxval=200, group=G_STR)
+
+// — Supply / demand zones —
+G_ZON = "Supply / demand zones"
+showZones    = input.bool(true, "Show zones", group=G_ZON)
+maxZones     = input.int(4, "Max zones per side", minval=1, maxval=15, group=G_ZON, tooltip="Oldest zones are pruned first. Keeps the chart readable and stays under TradingView's drawing limits.")
+zoneMaxAtr   = input.float(1.5, "Max zone height (ATR)", minval=0.25, step=0.25, group=G_ZON, tooltip="Caps how tall a zone can be, in ATR units, so one giant candle doesn't paint half the chart.")
+zoneTransp   = input.int(88, "Zone fill transparency", minval=60, maxval=97, group=G_ZON, tooltip="Fresh zones use this fill. Every retest fades the zone further; a confirmed close through it deletes it.")
+
+// — Momentum wave —
+G_MOM = "Momentum wave"
+paintCandles = input.bool(true, "Paint candles by momentum", group=G_MOM, tooltip="Gradient from bear color through neutral to bull color, scaled by ATR-normalized momentum. Turn off TradingView's own candle colors (chart settings) for the cleanest look.")
+showFlips    = input.bool(true, "Momentum flip markers", group=G_MOM, tooltip="Triangle when momentum crosses its signal line while structure agrees (bull flips only in bull structure, bear flips only in bear structure).")
+showDivs     = input.bool(true, "Divergence lines", group=G_MOM, tooltip="Regular divergences: price makes a higher high but momentum doesn't (bearish), or a lower low price with a higher momentum low (bullish).")
+showSqz      = input.bool(true, "Squeeze strip", group=G_MOM, tooltip="Dots along the chart bottom while Bollinger Bands sit inside Keltner Channels (volatility compression). A circle marks the release, colored by momentum direction.")
+momFast      = input.int(12, "Fast length", minval=1, group=G_MOM, inline="mom1")
+momSlow      = input.int(26, "Slow length", minval=2, group=G_MOM, inline="mom1")
+momSig       = input.int(9, "Signal", minval=1, group=G_MOM, inline="mom1")
+momClip      = input.float(1.5, "Gradient full-strength at (ATR)", minval=0.25, step=0.25, group=G_MOM, tooltip="Momentum equal to this many ATRs of EMA separation paints the strongest color. Lower = more vivid sooner.")
+divLen       = input.int(5, "Divergence pivot length", minval=2, group=G_MOM)
+maxDivBars   = input.int(60, "Max bars between divergence pivots", minval=10, group=G_MOM)
+
+// — Events & news —
+G_EVT = "Events & news"
+showEarn  = input.bool(true, "Earnings markers", group=G_EVT, tooltip="E below the reporting bar, colored beat/miss vs. the street estimate. Hover for actual vs. estimate. Data comes from TradingView via request.earnings() — stocks only.")
+showFomc  = input.bool(true, "FOMC decision days", group=G_EVT, inline="mac")
+showCpi   = input.bool(true, "CPI", group=G_EVT, inline="mac")
+showNfp   = input.bool(true, "Jobs", group=G_EVT, inline="mac", tooltip="Scheduled US macro releases, baked in from the Fed and BLS official calendars (FOMC through 2027, CPI and Employment Situation through 2026, including the 2025 shutdown reschedules). Pine can't fetch the internet, so this list needs a yearly refresh — see the repo README. Dates are interpreted in New York time and shown on daily and intraday charts.")
+showAnom  = input.bool(true, "Unusual-activity detector", group=G_EVT, tooltip="Flags bars whose return z-score or relative volume is extreme — the 'something happened here' marker for news the script can't fetch. Hover the diamond for the numbers.")
+anomZ     = input.float(2.5, "Return z-score threshold", minval=1, step=0.25, group=G_EVT, inline="anom")
+anomV     = input.float(3.0, "Relative volume threshold", minval=1, step=0.25, group=G_EVT, inline="anom")
+evtGap    = input.int(5, "Min bars between event name tags", minval=0, group=G_EVT, tooltip="Event days closer together than this show a compact dot instead of the full name — hover the dot and the tooltip still names the event. Keeps label pileups off the chart.")
+
+// — Dashboard —
+G_DSH = "Dashboard"
+showDash = input.bool(true, "Show dashboard", group=G_DSH)
+dashPos  = input.string("Top right", "Position", options=["Top right", "Top left", "Bottom right", "Bottom left"], group=G_DSH)
+dashSize = input.string("Small", "Text size", options=["Tiny", "Small", "Normal"], group=G_DSH)
+
+// ═══════════════════════════ SHARED SERIES ══════════════════════════════════
+
+atrVal = ta.atr(atrLen)
+volSma = ta.sma(volume, volLen)
+relVol = volSma > 0 ? volume / volSma : 1.0
+rsiVal = ta.rsi(close, 14)
+
+// Label lanes (ATR multiples). Every label family prints at its own rung so
+// families never stack on each other: swings closest to price, divergences
+// and anomalies one lane out, events and earnings on the outermost lane.
+RUNG1 = 0.35
+RUNG2 = 1.0
+RUNG3 = 1.7
+
+// ═════════════════════════════ HELPERS ══════════════════════════════════════
+
+// Rolling caps so we never hit TradingView's 500-drawing limits.
+f_keepLines(arr, maxN) =>
+    while array.size(arr) > maxN
+        line.delete(array.shift(arr))
+
+f_keepLabels(arr, maxN) =>
+    while array.size(arr) > maxN
+        label.delete(array.shift(arr))
+
+// ═══════════════════════ MODULE 1 · MARKET STRUCTURE ════════════════════════
+// Confirmed pivots become swing highs/lows. A confirmed close through the most
+// recent unbroken swing level is a break: with the trend = BOS, against it =
+// CHoCH. The resulting trend state (bull/bear) gates zones and momentum flips.
+
+var structLines  = array.new<line>()
+var structLabels = array.new<label>()
+var swingLabels  = array.new<label>()
+
+var float phLevel = na    // most recent unbroken swing high (armed for breaks)
+var int   phBar   = na
+var float phPrev  = na    // previous swing high, for HH/LH classification
+var float plLevel = na
+var int   plBar   = na
+var float plPrev  = na
+var int   trend   = 0     // 1 bull, -1 bear, 0 undecided
+
+float ph = ta.pivothigh(high, pivLen, pivLen)
+float pl = ta.pivotlow(low, pivLen, pivLen)
+
+if not na(ph)
+    bool isHH = na(phPrev) or ph > phPrev
+    if showSwings
+        array.push(swingLabels, label.new(bar_index - pivLen, ph + atrVal * RUNG1, isHH ? "HH" : "LH", style=label.style_none, textcolor=color.new(colNeutral, 40), size=size.tiny))
+        f_keepLabels(swingLabels, maxMarks)
+    phPrev  := ph
+    phLevel := ph
+    phBar   := bar_index - pivLen
+
+if not na(pl)
+    bool isLL = na(plPrev) or pl < plPrev
+    if showSwings
+        array.push(swingLabels, label.new(bar_index - pivLen, pl - atrVal * RUNG1, isLL ? "LL" : "HL", style=label.style_none, textcolor=color.new(colNeutral, 40), size=size.tiny))
+        f_keepLabels(swingLabels, maxMarks)
+    plPrev  := pl
+    plLevel := pl
+    plBar   := bar_index - pivLen
+
+// Break detection — confirmed closes only, so realtime bars can't repaint.
+bool bullBreak = false
+bool bearBreak = false
+bool bullChochE = false
+bool bullBosE   = false
+bool bearChochE = false
+bool bearBosE   = false
+
+if barstate.isconfirmed and not na(phLevel) and close > phLevel
+    bullBreak := true
+    bool isCho = trend == -1
+    bullChochE := isCho
+    bullBosE   := not isCho
+    if showStructure
+        array.push(structLines, line.new(phBar, phLevel, bar_index, phLevel, color=color.new(colBull, 25), style=isCho ? line.style_solid : line.style_dashed, width=1))
+        array.push(structLabels, label.new(math.round(math.avg(phBar, bar_index)), phLevel + atrVal * 0.2, isCho ? "CHoCH" : "BOS", style=label.style_none, textcolor=color.new(colBull, 15), size=size.tiny))
+        f_keepLines(structLines, maxMarks)
+        f_keepLabels(structLabels, maxMarks)
+    trend   := 1
+    phLevel := na
+
+if barstate.isconfirmed and not na(plLevel) and close < plLevel
+    bearBreak := true
+    bool isCho = trend == 1
+    bearChochE := isCho
+    bearBosE   := not isCho
+    if showStructure
+        array.push(structLines, line.new(plBar, plLevel, bar_index, plLevel, color=color.new(colBear, 25), style=isCho ? line.style_solid : line.style_dashed, width=1))
+        array.push(structLabels, label.new(math.round(math.avg(plBar, bar_index)), plLevel - atrVal * 0.2, isCho ? "CHoCH" : "BOS", style=label.style_none, textcolor=color.new(colBear, 15), size=size.tiny))
+        f_keepLines(structLines, maxMarks)
+        f_keepLabels(structLabels, maxMarks)
+    trend   := -1
+    plLevel := na
+
+// ═══════════════════ MODULE 2 · SUPPLY / DEMAND ZONES ══════════════════════
+// A zone is the origin of an impulse that broke structure (order-block style):
+// when a bullish break fires, the most recent swing-low candle becomes a
+// demand zone; a bearish break turns the swing-high candle into supply.
+// Lifecycle: fresh → retested (fill fades per touch) → broken (deleted on a
+// confirmed close through the far side).
+
+var demBoxes   = array.new<box>()
+var demTouches = array.new<int>()
+var supBoxes   = array.new<box>()
+var supTouches = array.new<int>()
+
+// Candidate zones captured the moment a pivot confirms (offsets are known then).
+var float candDemTop  = na
+var float candDemBot  = na
+var int   candDemLeft = na
+var float candSupTop  = na
+var float candSupBot  = na
+var int   candSupLeft = na
+
+if not na(pl)
+    candDemBot  := low[pivLen]
+    candDemTop  := math.min(math.max(open[pivLen], close[pivLen]), candDemBot + zoneMaxAtr * atrVal)
+    candDemLeft := bar_index - pivLen
+
+if not na(ph)
+    candSupTop  := high[pivLen]
+    candSupBot  := math.max(math.min(open[pivLen], close[pivLen]), candSupTop - zoneMaxAtr * atrVal)
+    candSupLeft := bar_index - pivLen
+
+// Promote candidates when structure actually breaks in their direction.
+if showZones and bullBreak and not na(candDemTop)
+    array.push(demBoxes, box.new(candDemLeft, candDemTop, bar_index, candDemBot, border_color=color.new(colBull, 70), border_width=1, bgcolor=color.new(colBull, zoneTransp), extend=extend.right, text="Demand · " + str.tostring(relVol, "#.#") + "×", text_size=size.tiny, text_color=color.new(colBull, 25), text_halign=text.align_right, text_valign=text.align_top))
+    array.push(demTouches, 0)
+    candDemTop := na
+    if array.size(demBoxes) > maxZones
+        box.delete(array.shift(demBoxes))
+        int _drop = array.shift(demTouches)
+
+if showZones and bearBreak and not na(candSupTop)
+    array.push(supBoxes, box.new(candSupLeft, candSupTop, bar_index, candSupBot, border_color=color.new(colBear, 70), border_width=1, bgcolor=color.new(colBear, zoneTransp), extend=extend.right, text="Supply · " + str.tostring(relVol, "#.#") + "×", text_size=size.tiny, text_color=color.new(colBear, 25), text_halign=text.align_right, text_valign=text.align_bottom))
+    array.push(supTouches, 0)
+    candSupTop := na
+    if array.size(supBoxes) > maxZones
+        box.delete(array.shift(supBoxes))
+        int _drop = array.shift(supTouches)
+
+// Zone lifecycle — touches counted on entry from outside, breaks on close.
+bool demandTouch = false
+bool supplyTouch = false
+
+if showZones and barstate.isconfirmed
+    int i = 0
+    while i < array.size(demBoxes)
+        box b = array.get(demBoxes, i)
+        if close < box.get_bottom(b)
+            box.delete(b)
+            array.remove(demBoxes, i)
+            array.remove(demTouches, i)
+        else
+            if low <= box.get_top(b) and low[1] > box.get_top(b)
+                int t = array.get(demTouches, i) + 1
+                array.set(demTouches, i, t)
+                box.set_bgcolor(b, color.new(colBull, math.min(zoneTransp + t * 3, 97)))
+                box.set_text(b, "Demand · tested ×" + str.tostring(t))
+                demandTouch := true
+            i += 1
+    int j = 0
+    while j < array.size(supBoxes)
+        box b = array.get(supBoxes, j)
+        if close > box.get_top(b)
+            box.delete(b)
+            array.remove(supBoxes, j)
+            array.remove(supTouches, j)
+        else
+            if high >= box.get_bottom(b) and high[1] < box.get_bottom(b)
+                int t = array.get(supTouches, j) + 1
+                array.set(supTouches, j, t)
+                box.set_bgcolor(b, color.new(colBear, math.min(zoneTransp + t * 3, 97)))
+                box.set_text(b, "Supply · tested ×" + str.tostring(t))
+                supplyTouch := true
+            j += 1
+
+// ═══════════════════════ MODULE 3 · MOMENTUM WAVE ══════════════════════════
+// EMA differential normalized by ATR (so the scale means the same thing on any
+// symbol/timeframe), lightly smoothed. Drives candle coloring, flip markers,
+// divergences and the squeeze strip.
+
+emaFast = ta.ema(close, momFast)
+emaSlow = ta.ema(close, momSlow)
+rawWave = atrVal > 0 ? (emaFast - emaSlow) / atrVal : 0.0
+wave    = ta.ema(rawWave, 3)
+waveSig = ta.ema(wave, momSig)
+bool waveRising = wave > waveSig
+
+// Gradient candle coloring: bear → neutral → bull, intensity by |wave|.
+color momCol = wave >= 0 ? color.from_gradient(wave, 0, momClip, colNeutral, colBull) : color.from_gradient(wave, -momClip, 0, colBear, colNeutral)
+barcolor(paintCandles ? momCol : na, title="Momentum candles")
+
+// Structure-aligned momentum flips.
+crossUp   = ta.crossover(wave, waveSig)
+crossDown = ta.crossunder(wave, waveSig)
+bool bullFlip = crossUp and trend == 1 and barstate.isconfirmed
+bool bearFlip = crossDown and trend == -1 and barstate.isconfirmed
+plotshape(showFlips and bullFlip, "Momentum flip up", style=shape.triangleup, location=location.belowbar, color=color.new(colBull, 0), size=size.tiny)
+plotshape(showFlips and bearFlip, "Momentum flip down", style=shape.triangledown, location=location.abovebar, color=color.new(colBear, 0), size=size.tiny)
+
+// Regular divergences, drawn on price.
+var divLines  = array.new<line>()
+var divLabels = array.new<label>()
+var float lastWPH = na
+var int   lastWPHBar = na
+var float lastWPHPrice = na
+var float lastWPL = na
+var int   lastWPLBar = na
+var float lastWPLPrice = na
+
+float wPH = ta.pivothigh(wave, divLen, divLen)
+float wPL = ta.pivotlow(wave, divLen, divLen)
+bool bearDiv = false
+bool bullDiv = false
+
+if not na(wPH)
+    if not na(lastWPH) and wPH < lastWPH and high[divLen] > lastWPHPrice and bar_index - divLen - lastWPHBar <= maxDivBars
+        bearDiv := true
+        if showDivs
+            array.push(divLines, line.new(lastWPHBar, lastWPHPrice, bar_index - divLen, high[divLen], color=color.new(colWarn, 20), style=line.style_dashed, width=1))
+            array.push(divLabels, label.new(bar_index - divLen, high[divLen] + atrVal * RUNG2, "Bear div", style=label.style_none, textcolor=color.new(colWarn, 25), size=size.tiny))
+            f_keepLines(divLines, 12)
+            f_keepLabels(divLabels, 12)
+    lastWPH      := wPH
+    lastWPHBar   := bar_index - divLen
+    lastWPHPrice := high[divLen]
+
+if not na(wPL)
+    if not na(lastWPL) and wPL > lastWPL and low[divLen] < lastWPLPrice and bar_index - divLen - lastWPLBar <= maxDivBars
+        bullDiv := true
+        if showDivs
+            array.push(divLines, line.new(lastWPLBar, lastWPLPrice, bar_index - divLen, low[divLen], color=color.new(colWarn, 20), style=line.style_dashed, width=1))
+            array.push(divLabels, label.new(bar_index - divLen, low[divLen] - atrVal * RUNG2, "Bull div", style=label.style_none, textcolor=color.new(colWarn, 25), size=size.tiny))
+            f_keepLines(divLines, 12)
+            f_keepLabels(divLabels, 12)
+    lastWPL      := wPL
+    lastWPLBar   := bar_index - divLen
+    lastWPLPrice := low[divLen]
+
+// Volatility squeeze: Bollinger inside Keltner.
+sqzDev  = 2.0 * ta.stdev(close, 20)
+sqzRng  = 1.5 * ta.atr(20)
+bool sqzOn      = sqzDev < sqzRng
+bool sqzRelease = sqzOn[1] and not sqzOn and barstate.isconfirmed
+plotchar(showSqz and sqzOn, "Squeeze", "•", location=location.bottom, color=color.new(colWarn, 20), size=size.tiny)
+plotshape(showSqz and sqzRelease, "Squeeze release", style=shape.circle, location=location.bottom, color=wave >= 0 ? color.new(colBull, 0) : color.new(colBear, 0), size=size.tiny)
+
+// ════════════════════════ MODULE 4 · EVENT LAYER ═══════════════════════════
+// Three sources, none of which need the internet (Pine is sandboxed):
+//   1. Earnings — TradingView's own data via request.earnings().
+//   2. Scheduled macro — FOMC / CPI / jobs dates hardcoded from the official
+//      Fed & BLS calendars (verified 2026-08-25, incl. 2025 shutdown moves).
+//   3. Anomalies — statistical outliers in return or volume.
+
+// — 4a · Earnings —
+epsAct = request.earnings(syminfo.tickerid, earnings.actual, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol=true)
+epsEst = request.earnings(syminfo.tickerid, earnings.estimate, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol=true)
+bool earnBar = not na(epsAct)
+
+var earnLabels = array.new<label>()
+if showEarn and earnBar
+    bool beat = na(epsEst) or epsAct >= epsEst
+    string surp = not na(epsEst) and epsEst != 0 ? " (" + (epsAct >= epsEst ? "+" : "") + str.tostring((epsAct - epsEst) / math.abs(epsEst) * 100, "#.#") + "% surprise)" : ""
+    string tt = "Earnings reported\nEPS " + str.tostring(epsAct, "#.##") + (na(epsEst) ? "" : " vs " + str.tostring(epsEst, "#.##") + " est") + surp
+    array.push(earnLabels, label.new(bar_index, low - atrVal * RUNG3, "E", style=label.style_none, textcolor=beat ? color.new(colBull, 10) : color.new(colBear, 10), size=size.small, tooltip=tt))
+    f_keepLabels(earnLabels, 40)
+
+// — 4b · Scheduled macro calendar (dates as YYYYMMDD ints, New York time) —
+// FOMC = decision day (day 2). Sources: federalreserve.gov FOMC calendar;
+// BLS/OMB official release schedules. 2025 reflects the shutdown reschedules
+// (Sep CPI on Oct 24, no Oct CPI at all, Nov CPI on Dec 18; Sep jobs on
+// Nov 20, combined Oct+Nov jobs on Dec 16).
+var int[] fomcDays = array.from(20250129, 20250319, 20250507, 20250618, 20250730, 20250917, 20251029, 20251210, 20260128, 20260318, 20260429, 20260617, 20260729, 20260916, 20261028, 20261209, 20270127, 20270317, 20270428, 20270609, 20270728, 20270915, 20271027, 20271208)
+var int[] cpiDays  = array.from(20250115, 20250212, 20250312, 20250410, 20250513, 20250611, 20250715, 20250812, 20250911, 20251024, 20251218, 20260113, 20260211, 20260311, 20260410, 20260512, 20260610, 20260714, 20260812, 20260911, 20261014, 20261110, 20261210)
+var int[] nfpDays  = array.from(20250110, 20250207, 20250307, 20250404, 20250502, 20250606, 20250703, 20250801, 20250905, 20251120, 20251216, 20260109, 20260206, 20260306, 20260403, 20260508, 20260605, 20260702, 20260807, 20260904, 20261002, 20261106, 20261204)
+
+TZ_NY = "America/New_York"
+bool dayChange = nz(ta.change(time("D")), 1) != 0
+bool canMark = timeframe.isintraday ? dayChange : timeframe.isdaily
+int dInt = year(time, TZ_NY) * 10000 + month(time, TZ_NY) * 100 + dayofmonth(time, TZ_NY)
+
+// One label per event day (same-day events share it), placed on the outer
+// label lane. Names print only when the previous named tag is at least
+// `evtGap` bars back — closer events compact to a dot, tooltip keeps the name.
+var macroLabels = array.new<label>()
+var int lastEvtNameBar = na
+if canMark
+    string evName = ""
+    string evTip = ""
+    if showFomc and array.includes(fomcDays, dInt)
+        evName := "FOMC"
+        evTip := "FOMC rate decision · 2:00pm ET"
+    if showCpi and array.includes(cpiDays, dInt)
+        evName := evName == "" ? "CPI" : evName + " + CPI"
+        evTip := evTip == "" ? "CPI release · 8:30am ET" : evTip + "\nCPI release · 8:30am ET"
+    if showNfp and array.includes(nfpDays, dInt)
+        evName := evName == "" ? "JOBS" : evName + " + JOBS"
+        evTip := evTip == "" ? "Jobs report (nonfarm payrolls) · 8:30am ET" : evTip + "\nJobs report (nonfarm payrolls) · 8:30am ET"
+    if evName != ""
+        bool compactEvt = not na(lastEvtNameBar) and bar_index - lastEvtNameBar < evtGap
+        array.push(macroLabels, label.new(bar_index, high + atrVal * RUNG3, compactEvt ? "•" : evName, style=label.style_none, textcolor=color.new(colWarn, compactEvt ? 40 : 30), size=size.tiny, tooltip=evTip))
+        if not compactEvt
+            lastEvtNameBar := bar_index
+        f_keepLabels(macroLabels, 120)
+
+// — 4c · Unusual-activity detector —
+float ret = close[1] != 0 ? close / close[1] - 1 : 0.0
+retMu = ta.sma(ret, 50)
+retSd = ta.stdev(ret, 50)
+float zRet = retSd > 0 ? (ret - retMu) / retSd : 0.0
+bool anomaly = (math.abs(zRet) >= anomZ or relVol >= anomV) and barstate.isconfirmed
+
+var anomLabels = array.new<label>()
+if showAnom and anomaly and not earnBar
+    string tt = "Unusual activity\n" + (ret >= 0 ? "+" : "") + str.tostring(ret * 100, "#.##") + "% move · " + str.tostring(relVol, "#.#") + "× avg volume\nNo earnings on this bar — worth checking the news for this date."
+    array.push(anomLabels, label.new(bar_index, low - atrVal * RUNG2, "◆", style=label.style_none, textcolor=color.new(colInfo, 10), size=size.tiny, tooltip=tt))
+    f_keepLabels(anomLabels, 80)
+
+// ═════════════════════════ MODULE 5 · DASHBOARD ════════════════════════════
+
+dashPosition = switch dashPos
+    "Top right"    => position.top_right
+    "Top left"     => position.top_left
+    "Bottom right" => position.bottom_right
+    => position.bottom_left
+
+dashTextSize = switch dashSize
+    "Tiny"   => size.tiny
+    "Normal" => size.normal
+    => size.small
+
+DASH_BG    = color.new(#0D1420, 10)
+DASH_FRAME = color.new(#334155, 40)
+DASH_MUTED = color.new(#64748B, 0)
+DASH_TEXT  = color.new(#E2E8F0, 0)
+
+f_row(tbl, rowIdx, name, val, valColor) =>
+    table.cell(tbl, 0, rowIdx, name, text_color=DASH_MUTED, text_size=dashTextSize, text_halign=text.align_left)
+    table.cell(tbl, 1, rowIdx, val, text_color=valColor, text_size=dashTextSize, text_halign=text.align_right)
+
+// Next scheduled macro event: smallest calendar date after today.
+int todayInt = year(timenow, TZ_NY) * 10000 + month(timenow, TZ_NY) * 100 + dayofmonth(timenow, TZ_NY)
+
+f_nextEvent(days) =>
+    int best = -1
+    int k = 0
+    while k < array.size(days)
+        int d = array.get(days, k)
+        if d > todayInt and (best == -1 or d < best)
+            best := d
+        k += 1
+    best
+
+var table dash = na
+if showDash and barstate.islast
+    if na(dash)
+        dash := table.new(dashPosition, 2, 9, bgcolor=DASH_BG, frame_color=DASH_FRAME, frame_width=1, border_width=0)
+    table.cell(dash, 0, 0, "CURRENT", text_color=DASH_TEXT, text_size=dashTextSize, text_halign=text.align_left)
+    table.cell(dash, 1, 0, timeframe.period, text_color=DASH_MUTED, text_size=dashTextSize, text_halign=text.align_right)
+    // Structure + momentum state
+    f_row(dash, 1, "Structure", trend == 1 ? "Bullish" : trend == -1 ? "Bearish" : "Neutral", trend == 1 ? colBull : trend == -1 ? colBear : DASH_MUTED)
+    string momState = wave >= 0 ? (waveRising ? "Bullish" : "Weakening") : (waveRising ? "Recovering" : "Bearish")
+    color momStateCol = wave >= 0 ? (waveRising ? colBull : colWarn) : (waveRising ? colWarn : colBear)
+    f_row(dash, 2, "Momentum", momState, momStateCol)
+    f_row(dash, 3, "RSI (14)", str.tostring(rsiVal, "#.#"), rsiVal >= 70 ? colBear : rsiVal <= 30 ? colBull : DASH_TEXT)
+    f_row(dash, 4, "Rel volume", str.tostring(relVol, "#.#") + "×", relVol >= 1.5 ? colWarn : DASH_TEXT)
+    f_row(dash, 5, "Squeeze", sqzOn ? "On" : "Off", sqzOn ? colWarn : DASH_MUTED)
+    // Distance to nearest zones (top of demand below price, bottom of supply above)
+    float demRef = na
+    int di = 0
+    while di < array.size(demBoxes)
+        float t = box.get_top(array.get(demBoxes, di))
+        if t <= close and (na(demRef) or t > demRef)
+            demRef := t
+        di += 1
+    float supRef = na
+    int si = 0
+    while si < array.size(supBoxes)
+        float b = box.get_bottom(array.get(supBoxes, si))
+        if b >= close and (na(supRef) or b < supRef)
+            supRef := b
+        si += 1
+    f_row(dash, 6, "Demand", na(demRef) ? "—" : str.tostring((demRef / close - 1) * 100, "#.#") + "%", na(demRef) ? DASH_MUTED : colBull)
+    f_row(dash, 7, "Supply", na(supRef) ? "—" : "+" + str.tostring((supRef / close - 1) * 100, "#.#") + "%", na(supRef) ? DASH_MUTED : colBear)
+    // Countdown to the next enabled macro event
+    int nF = showFomc ? f_nextEvent(fomcDays) : -1
+    int nC = showCpi ? f_nextEvent(cpiDays) : -1
+    int nJ = showNfp ? f_nextEvent(nfpDays) : -1
+    int bestEvt = -1
+    string bestName = ""
+    if nF != -1
+        bestEvt := nF
+        bestName := "FOMC"
+    if nC != -1 and (bestEvt == -1 or nC < bestEvt)
+        bestEvt := nC
+        bestName := "CPI"
+    if nJ != -1 and (bestEvt == -1 or nJ < bestEvt)
+        bestEvt := nJ
+        bestName := "Jobs"
+    if bestEvt == -1
+        f_row(dash, 8, "Next event", "—", DASH_MUTED)
+    else
+        int evTs = timestamp(TZ_NY, bestEvt / 10000, (bestEvt % 10000) / 100, bestEvt % 100, 9, 0)
+        int evDays = math.max(0, math.ceil((evTs - timenow) / 86400000.0))
+        f_row(dash, 8, "Next event", bestName + " · " + str.tostring(evDays) + "d", colWarn)
+
+// ═══════════════════════════ MODULE 6 · ALERTS ══════════════════════════════
+// Create alerts in TradingView via Alert → Condition → Current → pick one.
+
+alertcondition(bullChochE, "Bullish CHoCH", "Current: bullish CHoCH — structure flipped up on {{ticker}} ({{interval}})")
+alertcondition(bearChochE, "Bearish CHoCH", "Current: bearish CHoCH — structure flipped down on {{ticker}} ({{interval}})")
+alertcondition(bullBosE, "Bullish BOS", "Current: bullish BOS — uptrend continuation on {{ticker}} ({{interval}})")
+alertcondition(bearBosE, "Bearish BOS", "Current: bearish BOS — downtrend continuation on {{ticker}} ({{interval}})")
+alertcondition(demandTouch, "Demand zone touched", "Current: price tapped a demand zone on {{ticker}} ({{interval}})")
+alertcondition(supplyTouch, "Supply zone touched", "Current: price tapped a supply zone on {{ticker}} ({{interval}})")
+alertcondition(bullFlip, "Bullish momentum flip", "Current: bullish momentum flip in bull structure on {{ticker}} ({{interval}})")
+alertcondition(bearFlip, "Bearish momentum flip", "Current: bearish momentum flip in bear structure on {{ticker}} ({{interval}})")
+alertcondition(sqzRelease, "Squeeze release", "Current: volatility squeeze released on {{ticker}} ({{interval}})")
+alertcondition(bullDiv, "Bullish divergence", "Current: bullish momentum divergence on {{ticker}} ({{interval}})")
+alertcondition(bearDiv, "Bearish divergence", "Current: bearish momentum divergence on {{ticker}} ({{interval}})")
+alertcondition(anomaly, "Unusual activity", "Current: unusual move/volume detected on {{ticker}} ({{interval}})")

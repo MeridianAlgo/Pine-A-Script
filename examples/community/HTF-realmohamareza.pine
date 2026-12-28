@@ -1,0 +1,412 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=5
+indicator("HTF-realmohamareza", overlay=true, max_boxes_count = 500, max_lines_count = 500, max_bars_back = 5000)
+
+type Candle
+    float   o
+    float   c
+    float   h
+    float   l
+    int     o_idx
+    int     c_idx
+    int     h_idx
+    int     l_idx
+    box     body
+    line    wick_up
+    line    wick_down
+
+type HTFLabel
+    label   o_l
+    label   c_l
+    label   h_l
+    label   l_l
+
+type Settings
+    bool    htf_1_show
+    bool    htf_2_show
+    bool    htf_3_show
+    bool    htf_4_show
+    bool    htf_5_show
+    bool    htf_6_show
+    string  htf_1
+    string  htf_2
+    string  htf_3
+    string  htf_4
+    string  htf_5
+    string  htf_6
+    int     max_candles_1
+    int     max_candles_2
+    int     max_candles_3
+    int     max_candles_4
+    int     max_candles_5
+    int     max_candles_6
+    color   bull_body
+    color   bull_border
+    color   bull_wick
+    color   bear_body
+    color   bear_border
+    color   bear_wick
+    int     offset
+    int     buffer
+    int     htf_buffer
+    int     width
+    bool    label_show
+    bool    label_1_show
+    bool    label_2_show
+    bool    label_3_show
+    bool    label_4_show
+    bool    label_5_show
+    bool    label_6_show
+    color   label_color
+    string  label_size
+    bool    htf_label_show
+    color   htf_label_color
+    string  htf_label_size
+
+Settings settings = Settings.new()
+
+settings.htf_1_show      := input.bool(true, "HTF 1", inline="htf1")
+htf_1                     = input.timeframe("5", "", inline="htf1")
+settings.htf_1           := htf_1
+settings.max_candles_1   := input.int(96, "", inline="htf1")
+
+settings.htf_2_show      := input.bool(true, "HTF 2", inline="htf2")
+htf_2                     = input.timeframe("15", "", inline="htf2")
+settings.htf_2           := htf_2
+settings.max_candles_2   := input.int(12, "", inline="htf2")
+
+settings.htf_3_show      := input.bool(true, "HTF 3", inline="htf3")
+htf_3                     = input.timeframe("60", "", inline="htf3")
+settings.htf_3           := htf_3
+settings.max_candles_3   := input.int(12, "", inline="htf3")
+
+settings.htf_4_show      := input.bool(true, "HTF 4", inline="htf4")
+htf_4                     = input.timeframe("240", "", inline="htf4")
+settings.htf_4           := htf_4
+settings.max_candles_4   := input.int(5, "", inline="htf4")
+
+settings.htf_5_show      := input.bool(true, "HTF 5", inline="htf5")
+htf_5                     = input.timeframe("1D", "", inline="htf5")
+settings.htf_5           := htf_5
+settings.max_candles_5   := input.int(2, "", inline="htf5")
+
+settings.htf_6_show      := input.bool(true, "HTF 6", inline="htf6")
+htf_6                     = input.timeframe("1W", "", inline="htf6")
+settings.htf_6           := htf_6
+settings.max_candles_6   := input.int(1, "", inline="htf6")
+
+settings.bull_body       := input.color(color.new(#00ff08, 0), "Body  ", inline="body")
+settings.bear_body       := input.color(color.new(#f50000, 10), "", inline="body")
+settings.bull_border     := input.color(color.new(#007c13, 0), "Borders", inline="borders")
+settings.bear_border     := input.color(color.new(#830000, 10), "", inline="borders")
+settings.bull_wick       := input.color(color.new(#000000, 0), "Wick  ", inline="wick")
+settings.bear_wick       := input.color(color.new(#000000, 0), "", inline="wick")
+settings.offset          := input.int(30, "padding from current candles", minval = 1)
+settings.buffer          := input.int(1, "space between candles", minval = 1, maxval = 4)
+settings.htf_buffer      := input.int(10, "space between Higher Timeframes", minval = 1, maxval = 10)
+settings.width           := input.int(1, "Candle Width", minval = 1, maxval = 4)*2
+
+settings.htf_label_show  := input.bool(true, "HTF FRACTAL LABEL           ", inline="HTFlabel")
+settings.htf_label_color := input.color(color.new(#000000, 10), "", inline='HTFlabel')
+settings.htf_label_size  := input.string(size.large, "", [size.tiny, size.small, size.normal, size.large, size.huge], inline="HTFlabel")
+
+settings.label_show      := input.bool(true, "Label ", inline="label")
+settings.label_color     := input.color(color.new(color.black, 10), "", inline='label')
+settings.label_size      := input.string(size.small, "", [size.tiny, size.small, size.normal, size.large, size.huge], inline="label")
+
+settings.label_1_show    := input.bool(true, "HTF 1      ", inline="labels")
+settings.label_2_show    := input.bool(false, "HTF 2      ", inline="labels")
+settings.label_3_show    := input.bool(false, "HTF 3", inline="labels")
+settings.label_4_show    := input.bool(false, "HTF 4      ", inline="labels2")
+settings.label_5_show    := input.bool(false, "HTF 5      ", inline="labels2")
+settings.label_6_show    := input.bool(false, "HTF 6", inline="labels2")
+
+// Variables
+var Candle[] candles_1        = array.new<Candle>(0)
+var Candle[] candles_2        = array.new<Candle>(0)
+var Candle[] candles_3        = array.new<Candle>(0)
+var Candle[] candles_4        = array.new<Candle>(0)
+var Candle[] candles_5        = array.new<Candle>(0)
+var Candle[] candles_6        = array.new<Candle>(0)
+
+var label[] htf_labels        = array.new<label>(6)
+var HTFLabel[] htf_lbls       = array.new<HTFLabel>(6)
+
+color color_transparent     = #ffffff00
+
+Validtimeframe(tf) =>
+    n1 = timeframe.in_seconds()
+    n2 = timeframe.in_seconds(tf)
+    (n1 < n2 and math.round(n2/n1) == n2/n1)
+
+f_get_htf_text(idx) =>
+    tf = ""
+    switch idx
+        1 =>
+            tf := settings.htf_1
+        2 =>
+            tf := settings.htf_2
+        3 =>
+            tf := settings.htf_3
+        4 =>
+            tf := settings.htf_4
+        5 =>
+            tf := settings.htf_5
+        6 =>
+            tf := settings.htf_6
+
+    formatted = tf
+    seconds = timeframe.in_seconds(tf)
+
+    if seconds < 60
+        formatted := str.tostring(seconds) + "s"
+    else if (seconds / 60) < 60
+        formatted := str.tostring((seconds/60)) + "m"
+    else if (seconds/60/60) < 24
+        formatted := str.tostring((seconds/60/60)) + "H"
+    
+    formatted
+
+f_show_labels(idx) =>
+    switch idx
+        1 =>
+            settings.label_show and settings.label_1_show
+        2 =>
+            settings.label_show and settings.label_2_show
+        3 =>
+            settings.label_show and settings.label_3_show
+        4 =>
+            settings.label_show and settings.label_4_show
+        5 =>
+            settings.label_show and settings.label_5_show
+        6 =>
+            settings.label_show and settings.label_6_show
+
+f_get_candles_high(candles) =>
+    h = 0.0
+    if array.size(candles) > 0
+        for i = 0 to array.size(candles)-1
+            Candle c = array.get(candles, i)
+            if c.h > h
+                h := c.h
+    h
+
+f_compute_label_position(idx) =>
+    h = 0.0
+
+    h1 = f_get_candles_high(candles_1)
+    if h1 > h
+        h:= h1
+
+    h2 = f_get_candles_high(candles_2)
+    if h2 > h
+        h := h2
+
+    h3 = f_get_candles_high(candles_3)
+    if h3 > h
+        h := h3
+
+    h4 = f_get_candles_high(candles_4)
+    if h4 > h
+        h := h4
+
+    h5 = f_get_candles_high(candles_5)
+    if h5 > h
+        h := h5
+
+    h6 = f_get_candles_high(candles_6)
+    if h6 > h
+        h := h6
+    
+    h
+
+f_compute_htf_offset(idx) =>
+    o1 = settings.offset
+    o2 = settings.offset
+    o3 = settings.offset
+    o4 = settings.offset
+    o5 = settings.offset
+    o6 = settings.offset
+
+    if settings.htf_1_show and Validtimeframe(settings.htf_1)
+        o2 := o1 + (settings.max_candles_1 * (settings.width + settings.buffer)) + settings.htf_buffer
+
+    if settings.htf_2_show and Validtimeframe(settings.htf_2)
+        o3 := o2 + (settings.max_candles_2 * (settings.width + settings.buffer)) + settings.htf_buffer
+
+    if settings.htf_3_show and Validtimeframe(settings.htf_3)
+        o4 := o3 + (settings.max_candles_3 * (settings.width + settings.buffer)) + settings.htf_buffer
+
+    if settings.htf_4_show and Validtimeframe(settings.htf_4)
+        o5 := o4 + (settings.max_candles_4 * (settings.width + settings.buffer)) + settings.htf_buffer
+
+    if settings.htf_5_show and Validtimeframe(settings.htf_5)
+        o6 := o5 + (settings.max_candles_5 * (settings.width + settings.buffer)) + settings.htf_buffer
+
+    switch idx
+        1 =>
+            o1
+        2 =>
+            o2
+        3 =>
+            o3
+        4 =>
+            o4
+        5 =>
+            o5
+        6 =>
+            o6
+
+f_reorder_candles(idx, candles) =>
+    computed_offset = f_compute_htf_offset(idx)
+    size = array.size(candles)
+
+    if size > 0
+        for i = size-1 to 0
+            Candle candle = array.get(candles, i)
+            t_buffer = computed_offset + ((settings.width+settings.buffer)*(size-i))
+            box.set_left(candle.body, bar_index+ t_buffer)
+            box.set_right(candle.body, bar_index+settings.width + t_buffer)
+            line.set_x1(candle.wick_up, bar_index+((settings.width)/2) + t_buffer)
+            line.set_x2(candle.wick_up, bar_index+((settings.width)/2) + t_buffer)
+            line.set_x1(candle.wick_down, bar_index+((settings.width)/2) + t_buffer)
+            line.set_x2(candle.wick_down, bar_index+((settings.width)/2) + t_buffer)
+
+    if settings.htf_label_show
+        var label l = array.get(htf_labels, idx-1)
+
+        top = f_compute_label_position(idx)
+        left = bar_index+computed_offset+(size*(settings.width+settings.buffer))/2 + (settings.width+settings.buffer)
+
+        if not na(l)
+            label.set_xy(l, left, top)
+            1
+        else
+            l := label.new(left, top, f_get_htf_text(idx), color=color_transparent, textcolor = settings.htf_label_color, style=label.style_label_down, size = settings.htf_label_size)
+            array.set(htf_labels, idx-1, l)
+            1
+
+f_render_candles(htf, max, candles) =>
+    HTFBarTime = time(htf)
+    isNewHTFCandle = ta.change(HTFBarTime)
+    if isNewHTFCandle
+        Candle candle = Candle.new()
+        candle.o    := open
+        candle.c    := close
+        candle.h    := high
+        candle.l    := low
+        candle.o_idx    := bar_index
+        candle.c_idx    := bar_index
+        candle.h_idx    := bar_index
+        candle.l_idx    := bar_index
+
+        bull = candle.c > candle.o
+        index = bar_index
+
+        candle.body         := box.new(index, math.max(candle.o, candle.c), index, math.min(candle.o, candle.c), bull ? settings.bull_border : settings.bear_border, 1, bgcolor = bull ? settings.bull_body : settings.bear_body)
+        candle.wick_up      := line.new(index, candle.h, index, math.max(candle.o, candle.c), color=bull ? settings.bull_wick : settings.bear_wick)
+        candle.wick_down    := line.new(index, math.min(candle.o, candle.c), index, candle.l, color=bull ? settings.bull_wick : settings.bear_wick)
+
+        array.unshift(candles, candle)
+
+        if array.size(candles) > max
+            Candle delCandle = array.pop(candles)
+            box.delete(delCandle.body)
+            line.delete(delCandle.wick_up)
+            line.delete(delCandle.wick_down)
+
+
+f_update_last(idx, candles) =>
+    if array.size(candles) > 0
+        Candle candle = array.get(candles, 0)
+        candle.h_idx    := high > candle.h ? bar_index : candle.h_idx
+        candle.h        := high > candle.h ? high : candle.h
+        candle.l_idx    := low < candle.l ? bar_index : candle.l_idx
+        candle.l        := low < candle.l ? low : candle.l
+        candle.c        := close
+        candle.c_idx    := bar_index
+        
+        bull = candle.c > candle.o
+
+        box.set_top(candle.body, candle.o)
+        box.set_bottom(candle.body, candle.c)
+        box.set_bgcolor(candle.body, bull ? settings.bull_body : settings.bear_body)
+        box.set_border_color(candle.body, bull ? settings.bull_border : settings.bear_border)
+
+        line.set_y1(candle.wick_up, candle.h)
+        line.set_y2(candle.wick_up, math.max(candle.o, candle.c))
+        line.set_y1(candle.wick_down, candle.l)
+        line.set_y2(candle.wick_down, math.min(candle.o, candle.c))
+
+        if barstate.isrealtime or barstate.islast
+            f_reorder_candles(idx, candles)
+
+        if barstate.isrealtime or barstate.islast
+            if f_show_labels(idx)
+                var HTFLabel hlbl = array.get(htf_lbls, idx-1)
+                if na(hlbl)
+                    hlbl := HTFLabel.new()
+                    array.set(htf_lbls, idx-1, hlbl)
+
+                if na(hlbl.o_l)
+                    hlbl.o_l := label.new(box.get_right(candle.body), candle.o, str.tostring(candle.o),  textalign = text.align_center, style=label.style_label_left, size=settings.label_size, color=color_transparent, textcolor=settings.label_color)
+                    0
+                else
+                    label.set_y(hlbl.o_l, candle.o)
+                    label.set_x(hlbl.o_l, box.get_right(candle.body))
+                    label.set_text(hlbl.o_l, str.tostring(candle.o))
+                    0
+        
+                if na(hlbl.c_l)
+                    hlbl.c_l := label.new(box.get_right(candle.body), candle.c, str.tostring(candle.c),  textalign = text.align_center, style=label.style_label_left, size=settings.label_size, color=color_transparent, textcolor=settings.label_color)
+                    0
+                else
+                    label.set_y(hlbl.c_l, candle.c)
+                    label.set_x(hlbl.c_l, box.get_right(candle.body))
+                    label.set_text(hlbl.c_l, str.tostring(candle.c))
+                    0
+
+                if na(hlbl.h_l)
+                    hlbl.h_l := label.new(box.get_right(candle.body), candle.h, str.tostring(candle.h),  textalign = text.align_center, style=label.style_label_left, size=settings.label_size, color=color_transparent, textcolor=settings.label_color)
+                    0
+                else
+                    label.set_y(hlbl.h_l, candle.h)
+                    label.set_x(hlbl.h_l, box.get_right(candle.body))
+                    label.set_text(hlbl.h_l, str.tostring(candle.h))
+                    0
+
+                if na(hlbl.l_l)
+                    hlbl.l_l := label.new(box.get_right(candle.body), candle.l, str.tostring(candle.l),  textalign = text.align_center, style=label.style_label_left, size=settings.label_size, color=color_transparent, textcolor=settings.label_color)
+                    0
+                else
+                    label.set_y(hlbl.l_l, candle.l)
+                    label.set_x(hlbl.l_l, box.get_right(candle.body))
+                    label.set_text(hlbl.l_l, str.tostring(candle.l))
+                    0
+
+//
+if settings.htf_1_show and Validtimeframe(settings.htf_1)
+    f_render_candles(settings.htf_1, settings.max_candles_1, candles_1)
+if settings.htf_2_show and Validtimeframe(settings.htf_2)
+    f_render_candles(settings.htf_2, settings.max_candles_2, candles_2)
+if settings.htf_3_show and Validtimeframe(settings.htf_3)
+    f_render_candles(settings.htf_3, settings.max_candles_3, candles_3)
+if settings.htf_4_show and Validtimeframe(settings.htf_4)
+    f_render_candles(settings.htf_4, settings.max_candles_4, candles_4)
+if settings.htf_5_show and Validtimeframe(settings.htf_5)
+    f_render_candles(settings.htf_5, settings.max_candles_5, candles_5)
+if settings.htf_6_show and Validtimeframe(settings.htf_6)
+    f_render_candles(settings.htf_6, settings.max_candles_6, candles_6)
+
+if settings.htf_1_show
+    f_update_last(1, candles_1)
+if settings.htf_2_show
+    f_update_last(2, candles_2)
+if settings.htf_3_show
+    f_update_last(3, candles_3)
+if settings.htf_4_show
+    f_update_last(4, candles_4)
+if settings.htf_5_show
+    f_update_last(5, candles_5)
+if settings.htf_6_show
+    f_update_last(6, candles_6)

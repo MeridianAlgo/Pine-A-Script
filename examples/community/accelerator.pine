@@ -1,0 +1,19 @@
+//@id accelerator
+//@name.en Accelerator Oscillator
+//@name.zh 加速震荡指标
+//@short AC
+//@category momentum
+//@aliases AC accelerator oscillator Bill Williams acceleration deceleration 加速震荡 加速 减速 威廉
+//@desc.en How far the Awesome Oscillator is from its own average: the momentum turns here before it does there.
+//@desc.zh 动量震荡指标 (AO) 减去它自己的均线，动量转向时它先转。
+//@formula AC = AO - SMA(AO, 5), AO = SMA(hl2, 5) - SMA(hl2, 34)
+//@source B. Williams, New Trading Dimensions (1998)
+//@version=6
+indicator("Accelerator Oscillator", "AC", format = format.price, precision = 2)
+fastLen = input.int(5, "Fast length", minval = 1, maxval = 500, step = 1)
+slowLen = input.int(34, "Slow length", minval = 1, maxval = 1000, step = 1)
+smooth = input.int(5, "Average length", minval = 1, maxval = 500, step = 1)
+ao = ta.sma(hl2, fastLen) - ta.sma(hl2, slowLen)
+ac = ao - ta.sma(ao, smooth)
+plot(ac, "AC", style = plot.style_columns, color = ac >= nz(ac[1]) ? #26a69a : #ef5350)
+alertcondition(ta.cross(ac, 0), "Crosses zero", "The Accelerator Oscillator crossed zero")

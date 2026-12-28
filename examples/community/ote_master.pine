@@ -1,0 +1,411 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+// OTE Master — Fib, Liquidity & Deviations  (v4)
+// Concepts: optimal-trade-entry fib structure, liquidity pools and
+// session-range deviations from the ICT / Smart-Money price-action tradition.
+// Module design, gating logic and implementation are original work.
+// Modules (each toggleable):
+//   A. Trend-correction fib  0 / 0.25 / 0.5 / 0.705 / 1  (+ premium/discount)
+//   B. OTE move projections   1.272-1.414 · 1.705 · 2.272-2.414 (price-eff. gated)
+//   C. Liquidity              BSL / SSL / EQH / EQL  (+ "swept")
+//   D. Previous levels        PDH/PDL · PWH/PWL · PMH/PML
+//   E. Asia deviation zones   Std-Dev projections of the Asia session range
+//   F. Sessions               Asia / London / New York background
+// ═══════════════════════════════════════════════════════════════════════════
+indicator("OTE Master — Fib, Liquidity & Deviations", "OTE Master", overlay = true,
+     max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
+
+// ─────────────────────────────── Mode ──────────────────────────────────────
+grpMode = "Market mode"
+mktMode = input.string("Indices / Futures", "Market", options = ["Indices / Futures", "Crypto"], group = grpMode, tooltip = "Indices/Futures: 2 confluences is enough. Crypto: wants a liquidity sweep first + more confluence.")
+
+// ─────────────────────────────── Inputs — structure ────────────────────────
+grpLeg   = "Trend detection"
+swingLen  = input.int(8,   "Swing pivot length", minval = 2, group = grpLeg)
+minAtrMul = input.float(2.0, "Min trend size (×ATR) — price efficiency", minval = 0, step = 0.5, group = grpLeg)
+reqSweepIn = input.string("Auto (by mode)", "Require liquidity sweep at origin", options = ["Auto (by mode)", "On", "Off"], group = grpLeg)
+
+grpFib   = "A · Trend-correction fib"
+showTrendFib = input.bool(true, "Draw trend fib  0.25 / 0.5 / 0.705", group = grpFib)
+showPd       = input.bool(true, "Shade premium / discount", group = grpFib)
+slBufAtr     = input.float(0.0, "Stop buffer beyond origin (×ATR)", minval = 0, step = 0.1, group = grpFib)
+maxHist      = input.int(4, "Completed setups kept on chart", minval = 0, maxval = 20, group = grpFib)
+
+grpOte   = "B · OTE move fib"
+showOte   = input.bool(true, "Draw OTE projection zones", group = grpOte)
+oteBoth   = input.bool(true, "Show both directions (up-move & down-move)", group = grpOte)
+oteEffAtr = input.float(10.0, "Price-efficiency filter — draw only if zone-1 within (×ATR)", minval = 1, step = 1, group = grpOte)
+
+grpLiq   = "C · Liquidity"
+showLiq  = input.bool(true, "BSL / SSL lines from pivots", group = grpLiq)
+eqTolAtr = input.float(0.25, "Equal highs/lows tolerance (×ATR)", minval = 0.05, step = 0.05, group = grpLiq)
+maxLiq   = input.int(6, "Max liquidity lines per side", minval = 2, maxval = 15, group = grpLiq)
+
+grpPrev  = "D · Previous levels"
+showPrevD = input.bool(true,  "Previous Day High / Low",   group = grpPrev)
+showPrevW = input.bool(true,  "Previous Week High / Low",  group = grpPrev)
+showPrevM = input.bool(false, "Previous Month High / Low", group = grpPrev)
+
+grpDev   = "E · Asia deviation zones"
+showDev  = input.bool(true, "Draw Asia-range Std-Dev zones", group = grpDev)
+asiaSess = input.session("1800-0000", "Asia session", group = grpDev)
+devTz    = input.string("America/New_York", "Session timezone", group = grpDev)
+devEq    = input.bool(true,  "Show range equilibrium (0.5)", group = grpDev)
+dev1     = input.float(1.0, "Deviation 1  (×range)", minval = 0.25, step = 0.25, group = grpDev)
+dev2     = input.float(2.0, "Deviation 2  (×range)", minval = 0.25, step = 0.25, group = grpDev)
+dev3     = input.float(2.5, "Deviation 3  (×range)", minval = 0.25, step = 0.25, group = grpDev)
+
+grpSes   = "F · Sessions"
+showSess = input.bool(false, "Show session background", group = grpSes)
+sesTz    = input.string("America/New_York", "Session timezone", group = grpSes)
+sesAsiaBg = input.session("1800-0000", "Asia",     group = grpSes)
+sesLdn   = input.session("0200-0500", "London",   group = grpSes)
+sesNy    = input.session("0700-1000", "New York", group = grpSes)
+
+grpUi    = "Display"
+showTable = input.bool(true, "Info panel", group = grpUi)
+colBull   = input.color(color.new(#26a69a, 0), "Bull",       group = grpUi)
+colBear   = input.color(color.new(#ef5350, 0), "Bear",       group = grpUi)
+colFib    = input.color(color.new(#d4a94e, 0), "0.705 level", group = grpUi)
+colOte    = input.color(color.new(#7e57c2, 0), "OTE zones",   group = grpUi)
+colDev    = input.color(color.new(#42a5f5, 0), "Deviations",  group = grpUi)
+colPrev   = input.color(color.new(#b0bec5, 0), "Prev levels", group = grpUi)
+
+// resolved sweep requirement
+reqSweep = reqSweepIn == "On" or (reqSweepIn == "Auto (by mode)" and mktMode == "Crypto")
+
+// ─────────────────────────────── Core series ───────────────────────────────
+atr = ta.atr(14)
+ph  = ta.pivothigh(swingLen, swingLen)
+pl  = ta.pivotlow(swingLen, swingLen)
+hhWin = ta.highest(high, swingLen + 1)
+llWin = ta.lowest(low, swingLen + 1)
+
+var float lastPH  = na,  var int lastPHb  = na
+var float prevPH  = na,  var int prevPHb  = na
+var float lastPL  = na,  var int lastPLb  = na
+var float prevPL  = na,  var int prevPLb  = na
+
+// ─────────────────────────────── Previous levels (D) ───────────────────────
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead = barmerge.lookahead_off)
+pdl = request.security(syminfo.tickerid, "D", low[1],  lookahead = barmerge.lookahead_off)
+pwh = request.security(syminfo.tickerid, "W", high[1], lookahead = barmerge.lookahead_off)
+pwl = request.security(syminfo.tickerid, "W", low[1],  lookahead = barmerge.lookahead_off)
+pmh = request.security(syminfo.tickerid, "M", high[1], lookahead = barmerge.lookahead_off)
+pml = request.security(syminfo.tickerid, "M", low[1],  lookahead = barmerge.lookahead_off)
+
+// ─────────────────────────────── Asia range (E) ────────────────────────────
+inAsiaRng = not na(time(timeframe.period, asiaSess, devTz))
+var float aH = na,  var float aL = na,  var int aStartB = na,  var bool aReady = false
+if inAsiaRng and not inAsiaRng[1]
+    aH := high, aL := low, aStartB := bar_index, aReady := false
+else if inAsiaRng
+    aH := math.max(aH, high), aL := math.min(aL, low)
+if not inAsiaRng and inAsiaRng[1]
+    aReady := true
+
+// ─────────────────────────────── Liquidity lines (C) ───────────────────────
+var array<line>  liqHiLn = array.new<line>()
+var array<label> liqHiLb = array.new<label>()
+var array<line>  liqLoLn = array.new<line>()
+var array<label> liqLoLb = array.new<label>()
+
+f_addLiq(bool isHigh, float price, int barIdx) =>
+    if showLiq
+        lns = isHigh ? liqHiLn : liqLoLn
+        lbs = isHigh ? liqHiLb : liqLoLb
+        col = isHigh ? colBear : colBull
+        txt = isHigh ? "BSL" : "SSL"
+        if array.size(lns) > 0
+            lastLn = array.get(lns, array.size(lns) - 1)
+            if math.abs(line.get_y1(lastLn) - price) <= eqTolAtr * atr
+                txt := isHigh ? "EQH ×2" : "EQL ×2"
+        ln = line.new(barIdx, price, bar_index, price, xloc.bar_index, extend.none, color.new(col, 35), line.style_solid, 1)
+        lb = label.new(bar_index, price, txt, xloc.bar_index, yloc.price, color.new(color.black, 100), isHigh ? label.style_label_down : label.style_label_up, color.new(col, 20), size.tiny)
+        array.push(lns, ln), array.push(lbs, lb)
+        if array.size(lns) > maxLiq
+            line.delete(array.shift(lns))
+            label.delete(array.shift(lbs))
+
+f_sweepLiq() =>
+    if showLiq
+        if array.size(liqHiLn) > 0
+            for i = array.size(liqHiLn) - 1 to 0
+                ln = array.get(liqHiLn, i)
+                if line.get_x2(ln) >= bar_index - 1 and high > line.get_y1(ln)
+                    line.set_style(ln, line.style_dotted)
+                    line.set_color(ln, color.new(color.gray, 60))
+                    label.set_text(array.get(liqHiLb, i), "swept")
+                    label.set_color(array.get(liqHiLb, i), color.new(color.gray, 70))
+                else if line.get_x2(ln) >= bar_index - 1
+                    line.set_x2(ln, bar_index)
+        if array.size(liqLoLn) > 0
+            for i = array.size(liqLoLn) - 1 to 0
+                ln = array.get(liqLoLn, i)
+                if line.get_x2(ln) >= bar_index - 1 and low < line.get_y1(ln)
+                    line.set_style(ln, line.style_dotted)
+                    line.set_color(ln, color.new(color.gray, 60))
+                    label.set_text(array.get(liqLoLb, i), "swept")
+                    label.set_color(array.get(liqLoLb, i), color.new(color.gray, 70))
+                else if line.get_x2(ln) >= bar_index - 1
+                    line.set_x2(ln, bar_index)
+
+// ───────────────────── Trend-correction fib state (A) ──────────────────────
+// state: 0 idle · 1 trend active · 3 tagged 0.705 · 4 realized · 5 stopped · 6 invalidated
+var int   dir      = 0
+var int   state    = 0
+var float origin   = na,  var int originB = na
+var float legEnd   = na,  var int legEndB = na
+var bool  entryNew = false, var bool setupNew = false
+var bool  invalNew = false, var bool tpNew  = false
+var bool  oteTouchNew = false
+
+rng()      => math.abs(legEnd - origin)
+fibP(float r) => dir == 1 ? legEnd - r * rng() : legEnd + r * rng()
+slPrice()  => dir == 1 ? origin - slBufAtr * atr : origin + slBufAtr * atr
+armed()    => rng() >= minAtrMul * atr
+
+// ─────────────────── OTE move fib (B) ───────────────────────────────────────
+var float upH = na,  var float upL = na,  var int upB = na
+var float dnH = na,  var float dnL = na,  var int dnB = na
+var bool  upTouched = false, var bool dnTouched = false
+oteP(bool isUp, float r) => isUp ? (upH - r * (upH - upL)) : (dnL + r * (dnH - dnL))
+
+// ─────────────────────────── History records ───────────────────────────────
+var array<box>   histBox = array.new<box>()
+var array<label> histLb  = array.new<label>()
+
+f_record(string resTxt, color resCol) =>
+    if maxHist > 0
+        pad = 0.04 * rng()
+        b = box.new(originB, fibP(0.705) + pad, bar_index, fibP(0.705) - pad, border_color = color.new(colFib, 40), bgcolor = color.new(colFib, 82))
+        l = label.new(bar_index, fibP(0.705), resTxt, xloc.bar_index, yloc.price, color.new(resCol, 20), dir == 1 ? label.style_label_up : label.style_label_down, color.white, size.small)
+        array.push(histBox, b), array.push(histLb, l)
+        if array.size(histBox) > maxHist
+            box.delete(array.shift(histBox))
+            label.delete(array.shift(histLb))
+
+// ─────────────────────────────── Pivot updates ─────────────────────────────
+newPL = not na(pl)
+newPH = not na(ph)
+
+if newPH
+    if not na(lastPH) and ph > lastPH and not na(lastPL)
+        upH := ph
+        upL := lastPL
+        upB := lastPLb
+        upTouched := false
+    prevPH := lastPH, prevPHb := lastPHb
+    lastPH := ph,     lastPHb := bar_index - swingLen
+    f_addLiq(true, ph, bar_index - swingLen)
+if newPL
+    if not na(lastPL) and pl < lastPL and not na(lastPH)
+        dnL := pl
+        dnH := lastPH
+        dnB := lastPHb
+        dnTouched := false
+    prevPL := lastPL, prevPLb := lastPLb
+    lastPL := pl,     lastPLb := bar_index - swingLen
+    f_addLiq(false, pl, bar_index - swingLen)
+
+f_sweepLiq()
+
+setupNew := false
+canReplace = state != 3
+if newPL and canReplace and (not reqSweep or (not na(prevPL) and pl < prevPL))
+    dir     := 1
+    origin  := pl
+    originB := bar_index - swingLen
+    legEnd  := hhWin
+    legEndB := bar_index
+    state   := 1
+    setupNew := true
+if newPH and canReplace and (not reqSweep or (not na(prevPH) and ph > prevPH))
+    dir     := -1
+    origin  := ph
+    originB := bar_index - swingLen
+    legEnd  := llWin
+    legEndB := bar_index
+    state   := 1
+    setupNew := true
+
+// ─────────────────────────────── Lifecycle ──────────────────────────────────
+entryNew := false, invalNew := false, tpNew := false
+if state == 1 or state == 3
+    if state == 1
+        if dir == 1 and high > legEnd
+            legEnd := high, legEndB := bar_index
+        if dir == -1 and low < legEnd
+            legEnd := low, legEndB := bar_index
+    if state == 1 and armed()
+        if (dir == 1 and low <= fibP(0.705)) or (dir == -1 and high >= fibP(0.705))
+            state := 3
+            entryNew := true
+    if state == 3
+        if (dir == 1 and low <= slPrice()) or (dir == -1 and high >= slPrice())
+            state := 5
+            invalNew := true
+            f_record("✕ STOP", colBear)
+        else if (dir == 1 and high >= fibP(0.25)) or (dir == -1 and low <= fibP(0.25))
+            state := 4
+            tpNew := true
+            f_record("✓ TP 0.25", colBull)
+    else if state == 1
+        if (dir == 1 and close < origin) or (dir == -1 and close > origin)
+            state := 6
+            invalNew := true
+
+oteTouchNew := false
+if showOte
+    if not na(upH) and not upTouched and low <= oteP(true, 1.272)
+        upTouched := true
+        oteTouchNew := true
+    if not na(dnH) and not dnTouched and high >= oteP(false, 1.272)
+        dnTouched := true
+        oteTouchNew := true
+
+// ─────────────────────────────── Drawing ───────────────────────────────────
+var array<line>  dLn = array.new<line>()
+var array<label> dLb = array.new<label>()
+var array<box>   dBx = array.new<box>()
+
+f_clearDraw() =>
+    while array.size(dLn) > 0
+        line.delete(array.pop(dLn))
+    while array.size(dLb) > 0
+        label.delete(array.pop(dLb))
+    while array.size(dBx) > 0
+        box.delete(array.pop(dBx))
+
+f_hline(float p, string nm, color c, string st, int w, int xl) =>
+    sty = st == "sol" ? line.style_solid : st == "dsh" ? line.style_dashed : line.style_dotted
+    array.push(dLn, line.new(xl, p, bar_index + 6, p, xloc.bar_index, extend.none, c, sty, w))
+    array.push(dLb, label.new(bar_index + 6, p, nm, xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_left, c, size.small))
+
+f_fibLine(float r, string nm, color c, string st, int w) =>
+    f_hline(fibP(r), nm + "  " + str.tostring(fibP(r), format.mintick), c, st, w, originB)
+
+f_oteZones(bool isUp) =>
+    oB   = isUp ? upB : dnB
+    cUp  = color.new(colOte, 30)
+    z1a = oteP(isUp, 1.272), z1b = oteP(isUp, 1.414)
+    z2  = oteP(isUp, 1.705)
+    z3a = oteP(isUp, 2.272), z3b = oteP(isUp, 2.414)
+    array.push(dBx, box.new(oB, math.max(z1a, z1b), bar_index + 6, math.min(z1a, z1b), border_color = cUp, bgcolor = color.new(colOte, 84)))
+    array.push(dLn, line.new(oB, z2, bar_index + 6, z2, xloc.bar_index, extend.none, cUp, line.style_solid, 2))
+    array.push(dBx, box.new(oB, math.max(z3a, z3b), bar_index + 6, math.min(z3a, z3b), border_color = cUp, bgcolor = color.new(colOte, 88)))
+    array.push(dLb, label.new(bar_index + 6, z1a, "OTE 1  1.272-1.414", xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_left, cUp, size.tiny))
+    array.push(dLb, label.new(bar_index + 6, z2,  "OTE 2  1.705", xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_left, cUp, size.tiny))
+    array.push(dLb, label.new(bar_index + 6, z3a, "OTE 3  2.272-2.414", xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_left, cUp, size.tiny))
+    array.push(dLn, line.new(oB, isUp ? upL : dnH, (isUp ? upB : dnB) + 1, isUp ? upL : dnH, xloc.bar_index, extend.none, color.new(cUp, 60), line.style_dotted, 1))
+
+f_devZone(float mult) =>
+    r = aH - aL
+    up = aH + mult * r
+    dn = aL - mult * r
+    cU = color.new(colDev, 25)
+    f_hline(up, "Dev +" + str.tostring(mult) + "  " + str.tostring(up, format.mintick), cU, "dsh", 1, aStartB)
+    f_hline(dn, "Dev −" + str.tostring(mult) + "  " + str.tostring(dn, format.mintick), cU, "dsh", 1, aStartB)
+
+drawActive = state == 1 or state == 3
+if barstate.islast
+    f_clearDraw()
+    // A · trend-correction fib
+    if showTrendFib and drawActive and armed()
+        cDir = dir == 1 ? colBull : colBear
+        array.push(dLn, line.new(originB, origin, legEndB, legEnd, xloc.bar_index, extend.none, color.new(cDir, 30), line.style_solid, 2))
+        f_fibLine(0.0,   "0",         color.new(cDir, 20), "sol", 1)
+        f_fibLine(0.25,  "0.25 TP",   color.new(colBull, 25), "dsh", 1)
+        f_fibLine(0.5,   "0.5",       color.new(color.gray, 10), "dsh", 1)
+        f_fibLine(0.705, "0.705 ★",   colFib, "sol", 2)
+        f_fibLine(1.0,   "1",         color.new(cDir, 20), "sol", 1)
+        if showPd
+            eq = fibP(0.5)
+            pTop = dir == 1 ? legEnd : eq
+            pBot = dir == 1 ? eq : legEnd
+            dTop = dir == 1 ? eq : origin
+            dBot = dir == 1 ? origin : eq
+            array.push(dBx, box.new(originB, pTop, bar_index + 6, pBot, border_color = color.new(colBear, 96), bgcolor = color.new(colBear, 94)))
+            array.push(dBx, box.new(originB, dTop, bar_index + 6, dBot, border_color = color.new(colBull, 96), bgcolor = color.new(colBull, 94)))
+            array.push(dLb, label.new(originB, pTop, dir == 1 ? "PREMIUM" : "DISCOUNT", xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_lower_right, color.new(dir == 1 ? colBear : colBull, 55), size.tiny))
+            array.push(dLb, label.new(originB, dBot, dir == 1 ? "DISCOUNT" : "PREMIUM", xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_upper_right, color.new(dir == 1 ? colBull : colBear, 55), size.tiny))
+        array.push(dLn, line.new(originB, slPrice(), bar_index + 6, slPrice(), xloc.bar_index, extend.none, colBear, line.style_dashed, 1))
+        array.push(dLb, label.new(bar_index + 6, slPrice(), "SL " + str.tostring(slPrice(), format.mintick), xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_left, color.new(colBear, 25), size.small))
+        stTxt = state == 1 ? "waiting correction to 0.705" : "0.705 TAGGED"
+        array.push(dLb, label.new(legEndB, legEnd, (dir == 1 ? "▲ TREND FIB  " : "▼ TREND FIB  ") + stTxt, xloc.bar_index, yloc.price, color.new(color.black, 100), dir == 1 ? label.style_label_down : label.style_label_up, color.new(cDir, 15), size.small))
+    // B · OTE projections — price-efficiency gated
+    upEff = not na(upH) and math.abs(oteP(true, 1.272) - close) <= oteEffAtr * atr
+    dnEff = not na(dnH) and math.abs(oteP(false, 1.272) - close) <= oteEffAtr * atr
+    if showOte
+        if upEff and (oteBoth or not dnEff or upB >= dnB)
+            f_oteZones(true)
+        if dnEff and (oteBoth or not upEff or dnB > upB)
+            f_oteZones(false)
+    // D · previous levels
+    xlP = bar_index - 200
+    if showPrevD
+        f_hline(pdh, "PDH " + str.tostring(pdh, format.mintick), color.new(colPrev, 0), "dsh", 1, xlP)
+        f_hline(pdl, "PDL " + str.tostring(pdl, format.mintick), color.new(colPrev, 0), "dsh", 1, xlP)
+    if showPrevW
+        f_hline(pwh, "PWH " + str.tostring(pwh, format.mintick), color.new(colPrev, 30), "dot", 2, xlP)
+        f_hline(pwl, "PWL " + str.tostring(pwl, format.mintick), color.new(colPrev, 30), "dot", 2, xlP)
+    if showPrevM
+        f_hline(pmh, "PMH " + str.tostring(pmh, format.mintick), color.new(colPrev, 55), "dot", 3, xlP)
+        f_hline(pml, "PML " + str.tostring(pml, format.mintick), color.new(colPrev, 55), "dot", 3, xlP)
+    // E · Asia deviation zones (intraday only, once a range exists)
+    if showDev and timeframe.isintraday and not na(aH) and aH > aL
+        array.push(dBx, box.new(aStartB, aH, bar_index + 6, aL, border_color = color.new(colDev, 50), bgcolor = color.new(colDev, 92)))
+        array.push(dLb, label.new(aStartB, aH, "ASIA", xloc.bar_index, yloc.price, color.new(color.black, 100), label.style_label_lower_right, color.new(colDev, 40), size.tiny))
+        if devEq
+            f_hline((aH + aL) / 2.0, "Asia EQ", color.new(color.gray, 20), "dot", 1, aStartB)
+        f_devZone(dev1)
+        f_devZone(dev2)
+        f_devZone(dev3)
+
+// (historical setups are recorded as capped TP/STOP boxes via f_record — no
+//  permanent per-entry labels, keeps lower timeframes clean)
+
+// ─────────────────────────────── Sessions (F) ──────────────────────────────
+inAsiaBg = showSess and not na(time(timeframe.period, sesAsiaBg, sesTz))
+inLdn    = showSess and not na(time(timeframe.period, sesLdn,    sesTz))
+inNy     = showSess and not na(time(timeframe.period, sesNy,     sesTz))
+bgcolor(inAsiaBg ? color.new(color.blue,   94) : na, title = "Asia")
+bgcolor(inLdn    ? color.new(color.orange, 92) : na, title = "London")
+bgcolor(inNy     ? color.new(color.aqua,   92) : na, title = "New York")
+
+// ─────────────────────────────── Info panel ────────────────────────────────
+var table tb = table.new(position.top_right, 2, 9, bgcolor = color.new(#101418, 15), border_width = 1, border_color = color.new(color.gray, 80))
+if barstate.islast and showTable
+    tCol = color.new(#e8e8e8, 0)
+    table.cell(tb, 0, 0, "OTE Master", text_color = colFib, text_size = size.small)
+    table.cell(tb, 1, 0, dir == 1 ? "BULL ▲" : dir == -1 ? "BEAR ▼" : "—", text_color = dir == 1 ? colBull : dir == -1 ? colBear : tCol, text_size = size.small)
+    table.cell(tb, 0, 1, "Mode", text_color = tCol, text_size = size.tiny)
+    table.cell(tb, 1, 1, mktMode == "Crypto" ? "Crypto (sweep+)" : "Indices (2 conf.)", text_color = tCol, text_size = size.tiny)
+    stTxt = state == 0 ? "idle" : state == 1 ? (armed() ? "waiting 0.705" : "trend too small") : state == 3 ? "0.705 TAGGED" : state == 4 ? "realized 0.25 ✓" : state == 5 ? "stopped ✕" : "invalidated"
+    table.cell(tb, 0, 2, "State", text_color = tCol, text_size = size.tiny)
+    table.cell(tb, 1, 2, stTxt, text_color = state == 3 ? colFib : tCol, text_size = size.tiny)
+    if drawActive and armed()
+        e  = fibP(0.705)
+        sl = slPrice()
+        tp = fibP(0.25)
+        rr = math.abs(e - sl) > 0 ? math.abs(tp - e) / math.abs(e - sl) : na
+        table.cell(tb, 0, 3, "0.705 ★", text_color = colFib, text_size = size.tiny)
+        table.cell(tb, 1, 3, str.tostring(e, format.mintick), text_color = colFib, text_size = size.tiny)
+        table.cell(tb, 0, 4, "TP 0.25 / SL", text_color = tCol, text_size = size.tiny)
+        table.cell(tb, 1, 4, str.tostring(tp, format.mintick) + " / " + str.tostring(sl, format.mintick), text_color = tCol, text_size = size.tiny)
+        table.cell(tb, 0, 5, "RR → TP", text_color = tCol, text_size = size.tiny)
+        table.cell(tb, 1, 5, na(rr) ? "—" : str.tostring(rr, "#.##"), text_color = rr >= 1.5 ? colBull : tCol, text_size = size.tiny)
+    if showDev and timeframe.isintraday and not na(aH) and aH > aL
+        table.cell(tb, 0, 6, "Asia range", text_color = colDev, text_size = size.tiny)
+        table.cell(tb, 1, 6, str.tostring(aL, format.mintick) + "-" + str.tostring(aH, format.mintick), text_color = colDev, text_size = size.tiny)
+        table.cell(tb, 0, 7, "Dev +" + str.tostring(dev1) + " / −" + str.tostring(dev1), text_color = colDev, text_size = size.tiny)
+        table.cell(tb, 1, 7, str.tostring(aH + dev1 * (aH - aL), format.mintick) + " / " + str.tostring(aL - dev1 * (aH - aL), format.mintick), text_color = colDev, text_size = size.tiny)
+    table.cell(tb, 0, 8, "Prev D H/L", text_color = colPrev, text_size = size.tiny)
+    table.cell(tb, 1, 8, str.tostring(pdh, format.mintick) + " / " + str.tostring(pdl, format.mintick), text_color = colPrev, text_size = size.tiny)
+
+// ─────────────────────────────── Alerts ────────────────────────────────────
+alertcondition(setupNew,    "New trend fib",       "OTE Master: new trend qualified — fib drawn")
+alertcondition(entryNew,    "0.705 tagged",        "OTE Master: price tagged the 0.705 quality zone")
+alertcondition(tpNew,       "0.25 realization",    "OTE Master: price reached the 0.25 realization zone")
+alertcondition(invalNew,    "Setup invalidated",   "OTE Master: setup invalidated / stopped")
+alertcondition(oteTouchNew, "OTE zone-1 touched",  "OTE Master: price entered OTE projection zone 1 (1.272)")

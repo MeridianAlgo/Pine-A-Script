@@ -1,0 +1,21 @@
+//@id atr
+//@name.en Average True Range
+//@name.zh 真实波幅均值
+//@short ATR
+//@category volatility
+//@aliases ATR average true range Wilder volatility 真实波幅 波动
+//@desc.en The average distance price travels in a bar, gaps included.
+//@desc.zh 每根 K 线的平均真实波动幅度（含跳空）。
+//@formula ATR = RMA(TR, 14), TR = max(high, close[1]) - min(low, close[1])
+//@source J. W. Wilder, New Concepts in Technical Trading Systems (1978)
+//@version=6
+indicator("Average True Range", "ATR", format = format.price, precision = 4)
+len = input.int(14, "Length", minval = 1, maxval = 1000, step = 1)
+kind = input.string("RMA", "Smoothing", options = ["RMA", "SMA", "EMA", "WMA"])
+atr = switch kind
+    "SMA" => ta.sma(ta.tr(true), len)
+    "EMA" => ta.ema(ta.tr(true), len)
+    "WMA" => ta.wma(ta.tr(true), len)
+    => ta.rma(ta.tr(true), len)
+plot(atr, "ATR", color = #b71c1c, linewidth = 2)
+plot(atr / close * 100, "ATR % of price", color = #787b86, display = display.data_window)

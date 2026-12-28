@@ -1,0 +1,411 @@
+//@version=6
+// TDO Break v5.2 (15m) - 150 USD risk per trade (XAU / NAS100 / BTC). Tue-Thu, TWO bias, flat at 16:00 NY.
+// v4.6 quality filters (Model 3 only): price must be on the trade's side of EMA50; no trade after the day's 3rd TDO cross.
+//   2024-25 HistData (independent data): XAU PF 1.17 -> 1.26, DD 2660 -> 1811 | NAS PF 0.97 -> 1.18, DD 7382 -> 4170
+// v4.7 extra NAS100 filters: signal candle body >= 0.3 ATR, London volatility (ATR / 20-day avg ATR) <= 0.75.
+//   2024-25: NAS PF 1.18 -> 1.53, +3777 -> +6304, DD 4170 -> 1635
+// v4.8 NAS mode 1 = NY opening range breakout (ORB 09:30-10:00, EMA50 direction, stop order, SL at the other edge, RR1, Mon-Fri).
+//   2024-25 HistData: 373 trades PF 1.23 +4927 DD 1152 | TV Sep-Dec 2026: 56 trades 55% PF 1.52 +1325 DD 910
+//   (mode 0 London, market order + v4.7 filters: 2024-25 PF 1.33 +4507 DD 1904 | TV 2026: 10 trades PF 3.09 +1329 DD 365)
+// v4.9 NAS mode 2 = both together (London + NY ORB, separate position/drawing). 2024-25: +9434 DD 2562, losing months 6/24.
+//   If the London trade is open in the opposite direction at 10:00, the ORB is skipped that day (never happened in 2024-25; 98% of London trades close before NY).
+// v5.1: runs only on XAU, NAS100 and BTC charts; no trades or drawings on other symbols.
+// v5.2: unfilled (cancelled) pending orders keep their drawing, grayed out, with "CANCELLED" in the label. Trading logic same as v5.1.
+// v5.0 exit / stop research (same entries, 2024-25 / BTC 2023-26 data, in R):
+//   NAS London: stop x1.5 tested -> -900$ on TV 2026, off (input: multiplier 1)
+//   NAS ORB: stop to entry at +0.5R (breakeven)                -> PF 1.25 -> 1.34, DD 7.7R -> 5.4R
+//   BTC: 0.75 ATR trailing stop after +1R                      -> DD 15.9R -> 11.4R, same profit, removes the 2024 loss
+//   XAU: no change gave a consistent improvement -> unchanged
+// v4.7 BTC (Model 1): if price is closer than 3 ATR to the TWO in the trade direction (weak weekly bias), HALF risk (75 USD).
+//   Binance 2023-25 (commission 0.04%): +2723 -> +4126, DD 2380 -> 1452 | 2026: +2889 -> +2803 | Oct-Nov 2026: +1049 -> +797
+// Chart: per trade a green TP box, a red SL box and an entry label (result in $ once closed). Unfilled orders stay gray ("CANCELLED").
+// XAUUSD / NAS100: Model 3 (London TDO break, stop at the day's low/high, 2R). BTC: Model 1 automatically. EURUSD/GBPUSD: do not use.
+// Entry type (Model 3 entry):
+//   0 = market order on the 15m close (default): XAU PF1.95 +3576 DD1255 | NAS PF1.67 +2483 DD827
+//   1 = pending stop order at the TDO:           XAU PF1.48 +2375 DD1747 | NAS PF0.78 -1273 (bad)
+//   2 = stop order above/below signal candle:    XAU PF1.86 +3018 DD749  | NAS PF1.21 +638
+strategy("TDO Break v5.2", overlay=true, pyramiding=1, max_boxes_count=500, max_labels_count=500, initial_capital=50000, margin_long=1, margin_short=1, default_qty_type=strategy.fixed,
+     default_qty_value=1, commission_type=strategy.commission.percent, commission_value=0.005, process_orders_on_close=true)
+
+model = input.int(3, "Model (1 London close, 2 TDO retest in NY, 3 TDO break wide stop, 4 TDO break -> Asia target, 5 Asia sweep -> other side)", minval=1, maxval=5)
+asiaSrc = input.int(0, "Asia range (0 = 18:00-24:00, 1 = 20:00-24:00)", minval=0, maxval=1)
+minRR = input.float(1.0, "Min RR to Asia target (models 4-5)")
+entryType = input.int(0, "Model 3 entry (0 market on close, 1 stop order at TDO, 2 stop above/below signal candle)", minval=0, maxval=2)
+pendBars = input.int(4, "Entry type 2: bars the stop order stays valid")
+asiaMode = input.int(0, "Model 3 Asia add-on (0 off, 1 = 50% TP at Asia high/low, 2 = only if Asia liquidity ahead & untaken)", minval=0, maxval=2)
+autoBtc = input.bool(true, "BTC chart: use Model 1 automatically")
+autoNas = input.bool(true, "NAS100 chart: use RR 2.5 automatically")
+autoXau = input.bool(true, "XAUUSD chart: use entry type 2 automatically")
+symOk = str.contains(syminfo.ticker, "XAU") or str.contains(syminfo.ticker, "NAS100") or str.contains(syminfo.ticker, "BTC")
+mdl = autoBtc and str.contains(syminfo.ticker, "BTC") ? 1 : model
+tgtMode = input.int(0, "Target (0 = RR, 1 = DFR level)", minval=0, maxval=1)
+rr = input.float(2.0, "RR")
+effRr = autoNas and str.contains(syminfo.ticker, "NAS100") ? 2.5 : rr
+effEntryType = autoXau and str.contains(syminfo.ticker, "XAU") ? 2 : entryType
+tl = input.float(2.0, "DFR long level")
+ts = input.float(-1.0, "DFR short level")
+sess3 = input.int(0, "Model 3 session (0 London, 1 NY, 2 both)", minval=0, maxval=2)
+riskUsd = input.float(150, "Risk per trade (USD)")
+skipMonFri = input.bool(true, "Tue-Thu only")
+useWeek = input.bool(true, "TWO bias (above longs only, below shorts only)")
+bufAtr = input.float(0.1, "Stop buffer (x ATR)")
+minStopAtr = input.float(0.0, "Min stop distance (x ATR, 0 = off)")
+showLevels = input.bool(false, "Show TDO / TWO lines")
+useEma = input.bool(true, "Quality: price must be on the trade's side of the EMA (Model 3)")
+emaLen = input.int(50, "Quality: EMA length")
+maxCross = input.int(3, "Quality: skip signals after this many TDO crosses in a day (0 = off)")
+nasBody = input.float(0.3, "NAS: min signal candle body (x ATR, 0 = off)")
+nasVol = input.float(0.75, "NAS: max volatility (ATR / 20-day avg ATR, 0 = off)")
+m1Two = input.float(3.0, "BTC (Model 1): reduce risk if price is this close to the TWO (x ATR, 0 = off)")
+m1Mult = input.float(0.5, "BTC (Model 1): risk multiplier when close to the TWO (0.5 = half risk)")
+nasMode = input.int(2, "NAS mode (0 = London TDO break, 1 = NY opening range breakout ORB, 2 = both)", minval=0, maxval=2)
+orbRr = input.float(1.0, "NAS ORB: RR")
+orbBeR = input.float(0.5, "NAS ORB: move stop to entry after this many R in profit (0 = off)")
+nasStopK = input.float(1, "NAS London: stop distance multiplier (1 = original)")
+btcTrR = input.float(1.0, "BTC: trailing stop starts after this many R in profit (0 = off)")
+btcTrAtr = input.float(0.75, "BTC: trailing stop distance (x ATR)")
+
+tz = "America/New_York"
+h = hour(time, tz), mi = minute(time, tz)
+dow = dayofweek(time, tz)
+newDay = h == 18 and mi == 0
+atr = ta.atr(14)
+
+var float tdo = na
+var float two = na
+var float dfrHi = na
+var float dfrLo = na
+var float lonHi = na
+var float lonLo = na
+var float dayHi = na
+var float dayLo = na
+var bool traded = false
+var float asiaHi = na
+var float asiaLo = na
+var float swpLo = na
+var float swpHi = na
+// drawing state: one slot for the main model (entry ids L/S), one for NAS ORB (OL/OS)
+type Draw
+    box    tp
+    box    sl
+    label  lb
+    bool   active = false
+    bool   filled = false
+    int    bar = 0
+    int    ct = 0
+    string id1 = ""
+    string id2 = ""
+var Draw drMain = Draw.new(id1="L", id2="S")
+var Draw drOrb  = Draw.new(id1="OL", id2="OS")
+int   dD = 0
+float dE = na
+float dS = na
+float dT = na
+bool  dropPending = false
+int   oDir = 0
+float oE = na
+float oS = na
+float oT = na
+bool  dropOrb = false
+if newDay
+    tdo := na, dfrHi := na, dfrLo := na, lonHi := na, lonLo := na, dayHi := na, dayLo := na, traded := false
+    asiaHi := na, asiaLo := na, swpLo := na, swpHi := na
+    if dow == dayofweek.sunday
+        two := na
+    if dow == dayofweek.monday
+        two := open
+if h >= 20 and h <= 23
+    dfrHi := na(dfrHi) ? high : math.max(dfrHi, high)
+    dfrLo := na(dfrLo) ? low : math.min(dfrLo, low)
+if asiaSrc == 0 ? h >= 18 : h >= 20
+    asiaHi := na(asiaHi) ? high : math.max(asiaHi, high)
+    asiaLo := na(asiaLo) ? low : math.min(asiaLo, low)
+if h == 0 and mi == 0
+    tdo := open
+// London sweeps of the Asia range
+if h < 6 and not na(tdo) and not na(asiaLo) and low < asiaLo
+    swpLo := na(swpLo) ? low : math.min(swpLo, low)
+if h < 6 and not na(tdo) and not na(asiaHi) and high > asiaHi
+    swpHi := na(swpHi) ? high : math.max(swpHi, high)
+if h < 6 and not na(tdo)
+    lonHi := na(lonHi) ? high : math.max(lonHi, high)
+    lonLo := na(lonLo) ? low : math.min(lonLo, low)
+if h < 18 and not na(tdo)
+    dayHi := na(dayHi) ? high : math.max(dayHi, high)
+    dayLo := na(dayLo) ? low : math.min(dayLo, low)
+
+dayOk = not skipMonFri or dow == dayofweek.tuesday or dow == dayofweek.wednesday or dow == dayofweek.thursday
+longOk = not useWeek or (not na(two) and close > two)
+shortOk = not useWeek or (not na(two) and close < two)
+emaQ = ta.ema(close, emaLen)
+var int nCross = 0
+if newDay
+    nCross := 0
+crossOk = maxCross == 0 or nCross < maxCross
+qL = crossOk and (not useEma or close > emaQ)
+qS = crossOk and (not useEma or close < emaQ)
+atrAvg20 = ta.sma(atr, 1920)               // 20 days of 15m bars
+isNas = autoNas and str.contains(syminfo.ticker, "NAS100")
+nasQ = not isNas or ((nasBody == 0 or math.abs(close - open) >= nasBody * atr) and (nasVol == 0 or na(atrAvg20) or atr <= nasVol * atrAvg20))
+qL := qL and nasQ
+qS := qS and nasQ
+flat =strategy.position_size == 0
+if not flat
+    traded := true
+buf = atr * bufAtr
+useOrb = symOk and isNas and nasMode >= 1
+ready = symOk and dayOk and flat and not traded and not na(tdo) and not na(dfrHi) and h < 16 and not (isNas and nasMode == 1)
+
+stopFrom(dir, entry, raw) =>
+    d = math.abs(entry - raw)
+    d := minStopAtr > 0 ? math.max(d, minStopAtr * atr) : d
+    entry - dir * d
+tpFrom(dir, entry, sl) =>
+    mdl >= 4 ? (dir == 1 ? asiaHi : asiaLo) : tgtMode == 0 ? entry + dir * effRr * math.abs(entry - sl) : dir == 1 ? dfrLo + tl * (dfrHi - dfrLo) : dfrLo + ts * (dfrHi - dfrLo)
+
+// ---- signal ----
+int sig = 0
+float entry = na
+float rawSl = na
+bool isLimit = false
+float rMult = 1.0
+lonEnd = h == 5 and mi == 45            // bar that closes at 06:00 NY
+if mdl == 1 and lonEnd and ready
+    sig := close > tdo and longOk ? 1 : close < tdo and shortOk ? -1 : 0
+    // weak weekly bias (close near TWO) -> reduced risk instead of skipping
+    if sig != 0 and m1Two > 0 and not na(two) and (close - two) * sig < m1Two * atr
+        rMult := m1Mult
+    entry := close
+    rawSl := sig == 1 ? lonLo - buf : lonHi + buf
+if mdl == 2 and lonEnd and ready
+    sig := close > tdo and longOk ? 1 : close < tdo and shortOk ? -1 : 0
+    entry := tdo
+    rawSl := sig == 1 ? lonLo - buf : lonHi + buf
+    isLimit := true
+inSess3 = sess3 == 0 ? h < 6 : sess3 == 1 ? (h >= 6 and h < 12) : h < 12
+if mdl == 3 and inSess3 and ready and effEntryType == 0
+    up = close > tdo and close[1] <= tdo
+    dn = close < tdo and close[1] >= tdo
+    sig := up and longOk and qL ? 1 : dn and shortOk and qS ? -1 : 0
+    entry := close
+    rawSl := sig == 1 ? dayLo - buf : dayHi + buf
+
+if mdl == 4 and h < 6 and ready and not na(asiaHi)
+    up = close > tdo and close[1] <= tdo
+    dn = close < tdo and close[1] >= tdo
+    sig := up and longOk and close < asiaHi ? 1 : dn and shortOk and close > asiaLo ? -1 : 0
+    entry := close
+    rawSl := sig == 1 ? dayLo - buf : dayHi + buf
+if mdl == 5 and h < 6 and ready and not na(asiaHi)
+    l5 = not na(swpLo) and close > asiaLo and close > tdo and close < asiaHi and (close[1] <= asiaLo or close[1] <= tdo)
+    s5 = not na(swpHi) and close < asiaHi and close < tdo and close > asiaLo and (close[1] >= asiaHi or close[1] >= tdo)
+    sig := l5 and longOk ? 1 : s5 and shortOk ? -1 : 0
+    entry := close
+    rawSl := sig == 1 ? swpLo - buf : swpHi + buf
+
+if sig != 0
+    sl = stopFrom(sig, entry, rawSl)
+    if isNas and mdl == 3 and nasStopK != 1
+        sl := entry - sig * nasStopK * math.abs(entry - sl)
+    tp = tpFrom(sig, entry, sl)
+    dist = math.abs(entry - sl)
+    okTp = (sig == 1 ? tp > entry : tp < entry) and (mdl < 4 or math.abs(tp - entry) >= minRR * dist)
+    asiaT = sig == 1 ? asiaHi : asiaLo
+    asiaAhead = not na(asiaT) and (sig == 1 ? asiaT > entry : asiaT < entry)
+    asiaUntaken = sig == 1 ? na(swpHi) : na(swpLo)
+    if mdl == 3 and asiaMode == 2 and not (asiaAhead and asiaUntaken)
+        okTp := false
+    usePartial = mdl == 3 and asiaMode == 1 and asiaAhead and math.abs(asiaT - entry) < math.abs(tp - entry)
+    if dist > 0 and okTp
+        qty = riskUsd * rMult / (dist * syminfo.pointvalue)
+        id = sig == 1 ? "L" : "S"
+        cmt = sig == 1 ? "LONG" : "SHORT"
+        if isLimit
+            strategy.entry(id, sig == 1 ? strategy.long : strategy.short, qty=qty, limit=entry, comment=cmt)
+        else
+            strategy.entry(id, sig == 1 ? strategy.long : strategy.short, qty=qty, comment=cmt)
+        if usePartial
+            strategy.exit(id + "X1", id, qty_percent=50, stop=sl, limit=asiaT, comment_profit="TP1", comment_loss="SL")
+            strategy.exit(id + "X2", id, qty_percent=100, stop=sl, limit=tp, comment_profit="TP", comment_loss="SL")
+        else
+            useTr = mdl == 1 and str.contains(syminfo.ticker, "BTC") and btcTrR > 0
+            strategy.exit(id + "X", id, stop=sl, limit=tp, trail_price=useTr ? entry + sig * btcTrR * dist : na,
+                 trail_offset=useTr ? math.max(1, math.round(btcTrAtr * atr / syminfo.mintick)) : na, comment_profit="TP", comment_loss="SL", comment_trailing="TRAIL")
+        traded := true
+        dD := sig, dE := entry, dS := sl, dT := tp
+
+// ---- model 3 with stop-entry orders ----
+var int pendDir = 0
+var int pendBar = na
+if newDay
+    pendDir := 0
+if mdl == 3 and effEntryType == 1 and inSess3 and ready
+    if longOk and close < tdo + buf
+        lvl = tdo + buf
+        sl1 = stopFrom(1, lvl, dayLo - buf)
+        d = lvl - sl1
+        if d > 0
+            strategy.entry("L", strategy.long, qty=riskUsd / (d * syminfo.pointvalue), stop=lvl, comment="LONG")
+            strategy.exit("LX", "L", stop=sl1, limit=lvl + effRr * d, comment_profit="TP", comment_loss="SL")
+            pendDir := 1
+    if shortOk and close > tdo - buf
+        lvl = tdo - buf
+        sl1 = stopFrom(-1, lvl, dayHi + buf)
+        d = sl1 - lvl
+        if d > 0
+            strategy.entry("S", strategy.short, qty=riskUsd / (d * syminfo.pointvalue), stop=lvl, comment="SHORT")
+            strategy.exit("SX", "S", stop=sl1, limit=lvl - effRr * d, comment_profit="TP", comment_loss="SL")
+            pendDir := -1
+if mdl == 3 and effEntryType == 2 and inSess3 and ready
+    up2 = close > tdo and close[1] <= tdo
+    dn2 = close < tdo and close[1] >= tdo
+    if up2 and longOk and qL
+        lvl = high + 0.05 * atr
+        sl2 = stopFrom(1, lvl, dayLo - buf)
+        d = lvl - sl2
+        if d > 0
+            strategy.entry("L", strategy.long, qty=riskUsd / (d * syminfo.pointvalue), stop=lvl, comment="LONG")
+            strategy.exit("LX", "L", stop=sl2, limit=lvl + effRr * d, comment_profit="TP", comment_loss="SL")
+            pendDir := 1, pendBar := bar_index
+            dD := 1, dE := lvl, dS := sl2, dT := lvl + effRr * d
+    if dn2 and shortOk and qS
+        lvl = low - 0.05 * atr
+        sl2 = stopFrom(-1, lvl, dayHi + buf)
+        d = sl2 - lvl
+        if d > 0
+            strategy.entry("S", strategy.short, qty=riskUsd / (d * syminfo.pointvalue), stop=lvl, comment="SHORT")
+            strategy.exit("SX", "S", stop=sl2, limit=lvl - effRr * d, comment_profit="TP", comment_loss="SL")
+            pendDir := -1, pendBar := bar_index
+            dD := -1, dE := lvl, dS := sl2, dT := lvl - effRr * d
+// ---- NAS100 NY opening range breakout (nasMode 1) ----
+// OR = 09:30-10:00 NY. At the 09:45 bar close: direction = close vs EMA; stop order at the OR edge in that direction,
+// SL = other OR edge, TP = orbRr x OR range. Pending until 12:00, flat at 16:00. Mon-Fri.
+var bool  orbDone = false
+var float orbEn = na
+var float orbDd = na
+var int   orbSd = 0
+var float orbTp = na
+var bool  orbBe = false
+var float orH = na
+var float orL = na
+if newDay
+    orbDone := false, orH := na, orL := na
+if useOrb and h == 9 and mi >= 30
+    orH := na(orH) ? high : math.max(orH, high)
+    orL := na(orL) ? low : math.min(orL, low)
+if useOrb and h == 9 and mi == 45 and not orbDone and not na(orH)
+    oSide = close > emaQ ? 1 : -1
+    oLvl = oSide == 1 ? orH : orL
+    oSl = oSide == 1 ? orL : orH
+    oD = orH - orL
+    // skip when the London trade is still open in the opposite direction (one net position per script)
+    if oD > 0 and (strategy.position_size == 0 or math.sign(strategy.position_size) == oSide)
+        oTp = oLvl + oSide * orbRr * oD
+        orbEn := oLvl, orbDd := oD, orbSd := oSide, orbTp := oTp, orbBe := false
+        strategy.entry(oSide == 1 ? "OL" : "OS", oSide == 1 ? strategy.long : strategy.short, qty=riskUsd / (oD * syminfo.pointvalue), stop=oLvl, comment=oSide == 1 ? "LONG" : "SHORT")
+        strategy.exit(oSide == 1 ? "OLX" : "OSX", oSide == 1 ? "OL" : "OS", stop=oSl, limit=oTp, comment_profit="TP", comment_loss="SL")
+        oDir := oSide, oE := oLvl, oS := oSl, oT := oTp
+    orbDone := true
+if useOrb and h == 12 and mi == 0
+    strategy.cancel("OL")
+    strategy.cancel("OS")
+    dropOrb := true
+// count today's TDO crosses (after the signal check, so the signal sees the earlier crosses only)
+if not na(tdo) and h < 18 and ((close > tdo and close[1] <= tdo) or (close < tdo and close[1] >= tdo))
+    nCross += 1
+if effEntryType == 2 and pendDir != 0 and strategy.position_size == 0 and not na(pendBar) and bar_index - pendBar >= pendBars
+    strategy.cancel("L")
+    strategy.cancel("S")
+    pendDir := 0
+    dropPending := true
+if mdl == 3 and effEntryType >= 1 and not inSess3 and strategy.position_size == 0 and pendDir != 0
+    strategy.cancel("L")
+    strategy.cancel("S")
+    pendDir := 0
+    dropPending := true
+
+// model 2: unfilled TDO limit expires at 11:00 NY
+if mdl == 2 and h == 11 and mi == 0 and strategy.position_size == 0
+    strategy.cancel("L")
+    strategy.cancel("S")
+    dropPending := true
+if h == 16 and mi == 0
+    strategy.cancel_all()
+    strategy.close_all(comment="16:00")
+    dropPending := true
+    dropOrb := true
+
+plot(showLevels ? tdo : na, "TDO", color.new(color.orange, 30), 1, plot.style_linebr)
+plot(showLevels ? two : na, "TWO", color.new(color.blue, 30), 1, plot.style_linebr)
+
+// ---- trade drawing: TP box (green), SL box (red), entry label with result ----
+isMine(Draw d, string id) =>
+    id == d.id1 or id == d.id2
+openMine(Draw d) =>
+    bool r = false
+    if strategy.opentrades > 0
+        for i = 0 to strategy.opentrades - 1
+            if isMine(d, strategy.opentrades.entry_id(i))
+                r := true
+    r
+closedMine(Draw d) =>
+    int n = 0
+    float p = 0.0
+    int xb = na
+    if strategy.closedtrades > d.ct
+        for i = d.ct to strategy.closedtrades - 1
+            if isMine(d, strategy.closedtrades.entry_id(i))
+                n += 1
+                p += strategy.closedtrades.profit(i)
+                xb := strategy.closedtrades.exit_bar_index(i)
+    [n, p, xb]
+// v5.2: an unfilled (cancelled) order keeps its drawing, grayed out, with "CANCELLED" in the label
+grayOut(Draw d) =>
+    d.tp.set_right(bar_index)
+    d.sl.set_right(bar_index)
+    d.tp.set_bgcolor(color.new(color.gray, 88)), d.tp.set_border_color(color.new(color.gray, 60)), d.tp.set_text_color(color.new(color.gray, 30))
+    d.sl.set_bgcolor(color.new(color.gray, 88)), d.sl.set_border_color(color.new(color.gray, 60)), d.sl.set_text_color(color.new(color.gray, 30))
+    d.lb.set_text(d.lb.get_text() + "  CANCELLED")
+    d.lb.set_color(color.new(color.gray, 55))
+    d.lb.set_textcolor(color.new(color.white, 20))
+    d.active := false
+updDraw(Draw d, bool drop) =>
+    if d.active and bar_index > d.bar
+        op = openMine(d)
+        [n, p, xb] = closedMine(d)
+        if not d.filled and (op or n > 0)
+            d.filled := true
+        if d.filled
+            d.tp.set_right(bar_index)
+            d.sl.set_right(bar_index)
+            if not op
+                d.tp.set_right(xb)
+                d.sl.set_right(xb)
+                d.lb.set_text(d.lb.get_text() + (p >= 0 ? "  +" : "  ") + str.tostring(p, "#") + "$")
+                d.lb.set_color(p >= 0 ? color.new(color.green, 0) : color.new(color.red, 0))
+                d.active := false
+        else if drop or newDay
+            grayOut(d)
+newDraw(Draw d, int dir, float e, float s, float t, string tag) =>
+    if d.active and not d.filled
+        grayOut(d)
+    d.tp := box.new(bar_index, math.max(e, t), bar_index + 1, math.min(e, t), border_color=color.new(color.green, 40), bgcolor=color.new(color.green, 80),
+         text="TP " + str.tostring(t, format.mintick), text_color=color.green, text_size=size.small, text_halign=text.align_right, text_valign=dir == 1 ? text.align_top : text.align_bottom)
+    d.sl := box.new(bar_index, math.max(e, s), bar_index + 1, math.min(e, s), border_color=color.new(color.red, 40), bgcolor=color.new(color.red, 80),
+         text="SL " + str.tostring(s, format.mintick), text_color=color.red, text_size=size.small, text_halign=text.align_right, text_valign=dir == 1 ? text.align_bottom : text.align_top)
+    d.lb := label.new(bar_index, t, tag + (dir == 1 ? "LONG " : "SHORT ") + str.tostring(e, format.mintick), color=color.new(color.gray, 0), textcolor=color.white,
+         style=dir == 1 ? label.style_label_lower_left : label.style_label_upper_left, size=size.normal)
+    d.active := true, d.filled := false, d.bar := bar_index, d.ct := strategy.closedtrades
+
+updDraw(drMain, dropPending)
+updDraw(drOrb, dropOrb)
+if dD != 0
+    newDraw(drMain, dD, dE, dS, dT, "")
+if oDir != 0
+    newDraw(drOrb, oDir, oE, oS, oT, "ORB ")
+
+// ORB breakeven: once the ORB trade is orbBeR x R in profit, move its stop to entry (+0.02R)
+if useOrb and orbBeR > 0 and orbSd != 0 and not orbBe and openMine(drOrb)
+    if (orbSd == 1 and high >= orbEn + orbBeR * orbDd) or (orbSd == -1 and low <= orbEn - orbBeR * orbDd)
+        orbBe := true
+        strategy.exit(orbSd == 1 ? "OLX" : "OSX", orbSd == 1 ? "OL" : "OS", stop=orbEn + orbSd * 0.02 * orbDd, limit=orbTp, comment_profit="TP", comment_loss="BE")

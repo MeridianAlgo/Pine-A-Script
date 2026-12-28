@@ -1,0 +1,682 @@
+// =============================================================================
+// APEX GOLD PRO — Live TradingView Indicator [Pine Script v6]
+// =============================================================================
+// Repository : https://github.com/ayminem/apex-gold-pine
+// License    : MIT
+//
+// Walk-forward verified momentum & volatility-regime indicator engineered for
+// XAUUSD (Gold) 5m & 1H, with 100% non-repainting closed-bar confirmation:
+//   - Dual Trigger      : Donchian(20) Breakout OR Keltner(20, 2.0) Expansion
+//   - Dual HTF Bias     : Completed 1H Close aligned with 1H EMA20 & 1H EMA50
+//   - Trend Stack       : SuperTrend(14,3.0) + EMA50/200 + EMA50 Slope + VWAP
+//   - Volatility Band   : Intraday 1.00x - 1.80x ATR/SMA50 (skips chop & spikes)
+//   - Momentum Gate     : ADX(14) >= 18, DI alignment, anti-climax extension cap
+//   - 3-Tier Exit Ladder: TP1 (40% @ 0.85R -> SL to BE + 2.6 ATR trail),
+//                         TP2 (30% @ 2.00R -> SL to TP1 + 1.5 ATR lock trail),
+//                         TP3 (30% @ 5.20R runner target)
+//   - Live Execution UI : Position boxes, dynamic SL/BE/Lock price tags,
+//                         copy-ready Order Ticket HUD, Lot Calc & Webhook Alerts
+//
+// Disclaimer: Educational & analytical open-source software, not financial
+// advice. Past backtest results do not guarantee future performance.
+// =============================================================================
+
+//@version=6
+indicator(title = "Apex Gold Pro — Live Signals [v6]", shorttitle = "ApexGold LIVE", overlay = true, max_lines_count = 500, max_boxes_count = 500, max_labels_count = 500)
+
+// =============================================================================
+// 1. INPUTS
+// =============================================================================
+grp1 = "1. Direction & Timeframe"
+string tradeDir    = input.string("Long & Short", "Signal Direction", options = ["Long & Short", "Long Only", "Short Only"], group = grp1)
+string sigTfMode   = input.string("Auto (Min 5m)", "Signal Timeframe Floor", options = ["Auto (Min 5m)", "Auto (Min 15m)", "Chart Timeframe"], group = grp1, tooltip = "Recommended chart: XAUUSD 5m or 1H. On 1m/3m charts, Auto (Min 5m) evaluates completed 5m bars without repainting.")
+bool   useHtfBias  = input.bool(true, "Use Dual-EMA Higher-Timeframe Filter (EMA20 & EMA50)", group = grp1)
+bool   useAutoHtf  = input.bool(true, "Auto HTF (5m/15m->1H, 1H->4H, 4H->1D)", group = grp1)
+string customHtf   = input.timeframe("60", "Custom HTF", group = grp1)
+
+grp2 = "2. Momentum Triggers & Confluence"
+int    donchLen    = input.int(20,     "Donchian Breakout Lookback", minval = 10, maxval = 60, group = grp2)
+bool   useKcBreak  = input.bool(true,  "Enable Keltner Channel Expansion Trigger", group = grp2)
+float  kcMult      = input.float(2.0,  "Keltner Expansion Multiplier", minval = 1.2, maxval = 3.0, step = 0.1, group = grp2)
+float  stMult      = input.float(3.0,  "SuperTrend Multiplier", minval = 1.5, maxval = 5.0, step = 0.1, group = grp2)
+int    atrLen      = input.int(14,     "ATR & ADX Length", minval = 7, maxval = 30, group = grp2)
+float  adxMin      = input.float(18.0, "Min ADX", minval = 10.0, maxval = 40.0, step = 1.0, group = grp2)
+bool   useEma200   = input.bool(true,  "Require EMA 200 Alignment", group = grp2)
+bool   useSlope    = input.bool(true,  "Require EMA 50 Slope Alignment", group = grp2)
+int    slopeLen    = input.int(6,      "EMA 50 Slope Lookback", minval = 2, maxval = 20, group = grp2)
+bool   useVwap     = input.bool(true,  "Require Anchored VWAP Alignment (Auto-Skips if Vol=0)", group = grp2)
+
+grp3 = "3. Volatility Band & Session Filter"
+float  minVolRatio  = input.float(1.00, "Min ATR / SMA50 (Skip Dead Chop)", minval = 0.5, maxval = 1.5, step = 0.05, group = grp3)
+float  maxVolRatio  = input.float(1.80, "Max ATR / SMA50 (Skip News Spikes)", minval = 1.2, maxval = 5.0, step = 0.05, group = grp3)
+bool   autoSwingVol = input.bool(true,  "Auto-Relax Vol Band on 1H+ Charts", group = grp3)
+float  maxExtAtr    = input.float(3.0,  "Max Extension From EMA 21 (ATR)", minval = 1.5, maxval = 6.0, step = 0.1, group = grp3)
+float  minClosePos  = input.float(0.52, "Min Candle Close Strength", minval = 0.40, maxval = 0.85, step = 0.02, group = grp3)
+float  rsiBullCap   = input.float(78.0, "Max RSI(14) for Longs (Shorts = 100 - X)", minval = 65.0, maxval = 90.0, step = 1.0, group = grp3)
+bool   useSession   = input.bool(true,  "Restrict Intraday (<1H) to London + NY Session", group = grp3)
+string sessWindow   = input.session("0700-1900", "Active Session Window", group = grp3)
+string sessTz       = input.string("UTC", "Session Timezone", options = ["UTC", "America/New_York", "Europe/London"], group = grp3)
+
+grp4 = "4. Exit Ladder, Profit-Lock Trail & Lot Calculator"
+string exitMode     = input.string("3-Tier Ladder + Profit-Lock", "Exit Management Mode", options = ["3-Tier Ladder + Profit-Lock", "2-Tier (TP1 + Runner)", "Single Target + Trail (Raw Edge)"], group = grp4)
+float  slAtrMult    = input.float(2.4,     "Initial Stop Loss (ATR)", minval = 1.0, maxval = 5.0, step = 0.1, group = grp4)
+float  minStopPct   = input.float(0.05,    "Min Stop Distance (%)", minval = 0.02, maxval = 1.0, step = 0.01, group = grp4)
+float  tp1Pct       = input.float(40.0,    "TP1 Scale-Out (%)", minval = 10.0, maxval = 70.0, step = 5.0, group = grp4)
+float  tp1R         = input.float(0.85,    "TP1 Target (R)", minval = 0.5, maxval = 2.0, step = 0.05, group = grp4)
+float  tp2Pct       = input.float(30.0,    "TP2 Scale-Out (% — 3-Tier Mode)", minval = 10.0, maxval = 50.0, step = 5.0, group = grp4)
+float  tp2R         = input.float(2.00,    "TP2 Target (R) & Profit-Lock Trigger", minval = 1.2, maxval = 4.0, step = 0.1, group = grp4)
+float  tp3R         = input.float(5.20,    "Final Runner Target (R)", minval = 2.0, maxval = 10.0, step = 0.1, group = grp4)
+float  beBufferR    = input.float(0.10,    "Breakeven Buffer After TP1 (+R)", minval = 0.0, maxval = 0.4, step = 0.02, group = grp4)
+float  trail1Atr    = input.float(2.6,     "Stage 1 Runner ATR Trail", minval = 0.0, maxval = 5.0, step = 0.1, group = grp4)
+float  trail2Atr    = input.float(1.5,     "Stage 2 Profit-Lock ATR Trail (After TP2)", minval = 0.0, maxval = 4.0, step = 0.1, group = grp4)
+float  acctBalance  = input.float(10000.0, "Account Balance ($) for Lot Calc", minval = 100.0, step = 500.0, group = grp4)
+float  riskPct      = input.float(1.0,     "Risk Per Trade (%)", minval = 0.1, maxval = 5.0, step = 0.1, group = grp4)
+float  contractSz   = input.float(100.0,   "Units per 1.00 Lot (XAUUSD=100, Stocks=1)", minval = 1.0, step = 1.0, group = grp4)
+
+grp5 = "5. Guardrails, Visuals & Alerts"
+bool   useDayGuard  = input.bool(true,  "Enable Daily Cap & Loss Cooldown", group = grp5)
+int    maxTradesD   = input.int(5,      "Max Signals Per Day", minval = 1, maxval = 15, group = grp5)
+float  maxDayLossR  = input.float(3.0,  "Daily Loss Pause (R)", minval = 1.0, maxval = 10.0, step = 0.5, group = grp5)
+int    coolBars     = input.int(3,      "Cooldown Signal Bars After Loss", minval = 0, maxval = 20, group = grp5)
+bool   showOverlay  = input.bool(true,  "Plot EMA 50/200, VWAP, SuperTrend & Donchian", group = grp5)
+bool   showBoxes    = input.bool(true,  "Draw Live Entry / SL / TP Trade Boxes", group = grp5)
+bool   keepHistory  = input.bool(true,  "Keep Past Trade Boxes on Chart", group = grp5)
+bool   showExitTags = input.bool(true,  "Show TP / BE / SL Outcome Badges", group = grp5)
+int    projBars     = input.int(16,     "Right-Side Price Tag Offset (Bars)", minval = 5, maxval = 40, group = grp5)
+bool   showHud      = input.bool(true,  "Show Copy-Ready Live Trade Ticket HUD", group = grp5)
+string hudPosStr    = input.string("Bottom Right", "HUD Position", options = ["Bottom Right", "Top Right", "Bottom Left", "Top Left"], group = grp5)
+string alertFormat  = input.string("Readable", "Alert Payload Format", options = ["Readable", "JSON Webhook"], group = grp5)
+
+bool use3Tier = exitMode == "3-Tier Ladder + Profit-Lock"
+bool use2Tier = exitMode == "2-Tier (TP1 + Runner)"
+bool useAnyTp1 = use3Tier or use2Tier
+
+// =============================================================================
+// 2. TIMEFRAME RESOLUTION
+// =============================================================================
+int    chartSec    = timeframe.in_seconds()
+string sigTf       = sigTfMode == "Auto (Min 15m)" and chartSec < 900 ? "15" : sigTfMode == "Auto (Min 5m)" and chartSec < 300 ? "5" : timeframe.period
+bool   usingMtfSig = sigTf != timeframe.period
+int    sigSec      = timeframe.in_seconds(sigTf)
+string autoHtf     = sigSec <= 900 ? "60" : sigSec <= 3600 ? "240" : sigSec <= 14400 ? "D" : "W"
+string htfUsed     = useAutoHtf ? autoHtf : customHtf
+bool   chgDay      = timeframe.change("D")
+bool   newSigBar   = timeframe.change(sigTf)
+
+// =============================================================================
+// 3. CORE SIGNAL ENGINE (100% NON-REPAINTING)
+// =============================================================================
+f_coreEngine() =>
+    float e20     = ta.ema(close, 20)
+    float e21     = ta.ema(close, 21)
+    float e50     = ta.ema(close, 50)
+    float e200    = ta.ema(close, 200)
+    float atr     = ta.atr(atrLen)
+    float atr20   = ta.atr(20)
+    float atrSma  = ta.sma(atr, 50)
+    float rsi     = ta.rsi(close, 14)
+    [pdi, mdi, adx] = ta.dmi(atrLen, atrLen)
+    [stBand, stRaw] = ta.supertrend(stMult, atrLen)
+    int   stDir   = stRaw < 0 ? 1 : -1
+
+    bool  locChgD = timeframe.change("D")
+    bool  locChgM = timeframe.change("M")
+    bool  locChgY = timeframe.change("12M")
+    bool  vAnchor = timeframe.isintraday ? locChgD : timeframe.isdaily ? locChgM : locChgY
+    float volSma  = ta.sma(nz(volume, 0.0), 20)
+    bool  hasVol  = not na(volSma) and volSma > 0.0
+    float vwapVal = ta.vwap(hlc3, vAnchor)
+
+    float dHi     = ta.highest(high, donchLen)[1]
+    float dLo     = ta.lowest(low, donchLen)[1]
+    float kcUp    = e20 + kcMult * atr20
+    float kcDn    = e20 - kcMult * atr20
+
+    float atrRat  = not na(atrSma) and atrSma > 0.0 ? atr / atrSma : 1.0
+    bool  isIntra = timeframe.in_seconds() < 3600
+    float effMinV = (isIntra or not autoSwingVol) ? minVolRatio : 0.85
+    float effMaxV = (isIntra or not autoSwingVol) ? maxVolRatio : 99.0
+    bool  volOk   = not na(atrSma) and atrRat >= effMinV and atrRat <= effMaxV
+
+    bool  slopeL  = not useSlope or (not na(e50[slopeLen]) and e50 > e50[slopeLen])
+    bool  slopeS  = not useSlope or (not na(e50[slopeLen]) and e50 < e50[slopeLen])
+    bool  vwapL   = not useVwap  or not hasVol or na(vwapVal) or close > vwapVal
+    bool  vwapS   = not useVwap  or not hasVol or na(vwapVal) or close < vwapVal
+
+    float rng     = math.max(high - low, syminfo.mintick)
+    float cPos    = (close - low) / rng
+    float extUp   = atr > 0.0 ? (close - e21) / atr : 0.0
+    float extDn   = atr > 0.0 ? (e21 - close) / atr : 0.0
+
+    bool  dBrkL   = not na(dHi) and close > dHi
+    bool  dBrkS   = not na(dLo) and close < dLo
+    bool  kcBrkL  = useKcBreak and not na(kcUp) and not na(kcUp[1]) and close > kcUp and close[1] <= kcUp[1]
+    bool  kcBrkS  = useKcBreak and not na(kcDn) and not na(kcDn[1]) and close < kcDn and close[1] >= kcDn[1]
+
+    bool  baseL   = not na(e50) and not na(adx) and not na(rsi) and stDir == 1 and close > e50 and (not useEma200 or (not na(e200) and close > e200)) and slopeL and vwapL and adx >= adxMin and pdi > mdi and volOk and cPos >= minClosePos and extUp <= maxExtAtr and rsi < rsiBullCap
+    bool  baseS   = not na(e50) and not na(adx) and not na(rsi) and stDir == -1 and close < e50 and (not useEma200 or (not na(e200) and close < e200)) and slopeS and vwapS and adx >= adxMin and mdi > pdi and volOk and cPos <= (1.0 - minClosePos) and extDn <= maxExtAtr and rsi > (100.0 - rsiBullCap)
+
+    int   lCode   = baseL ? (dBrkL ? 1 : kcBrkL ? 2 : 0) : 0
+    int   sCode   = baseS ? (dBrkS ? 1 : kcBrkS ? 2 : 0) : 0
+    float vwapOut = hasVol ? vwapVal : na
+    [atr, e50, e200, stBand, vwapOut, dHi, dLo, adx, rsi, atrRat, stDir, lCode, sCode]
+
+[cAtr, cE50, cE200, cStBand, cVwap, cDHi, cDLo, cAdx, cRsi, cAtrRat, cStDir, cLCode, cSCode] = f_coreEngine()
+
+f_coreEngineShifted() =>
+    [atr, e50, e200, stBand, vwapOut, dHi, dLo, adx, rsi, atrRat, stDir, lCode, sCode] = f_coreEngine()
+    [atr[1], e50[1], e200[1], stBand[1], vwapOut[1], dHi[1], dLo[1], adx[1], rsi[1], atrRat[1], stDir[1], lCode[1], sCode[1]]
+
+[mAtr, mE50, mE200, mStBand, mVwap, mDHi, mDLo, mAdx, mRsi, mAtrRat, mStDir, mLCode, mSCode] = request.security(syminfo.tickerid, sigTf, f_coreEngineShifted(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+
+float effAtr    = usingMtfSig ? mAtr    : cAtr
+float effE50    = usingMtfSig ? mE50    : cE50
+float effE200   = usingMtfSig ? mE200   : cE200
+float effStBand = usingMtfSig ? mStBand : cStBand
+float effVwap   = usingMtfSig ? mVwap   : cVwap
+float effDHi    = usingMtfSig ? mDHi    : cDHi
+float effDLo    = usingMtfSig ? mDLo    : cDLo
+float effAdx    = usingMtfSig ? mAdx    : cAdx
+float effRsi    = usingMtfSig ? mRsi    : cRsi
+float effAtrRat = usingMtfSig ? mAtrRat : cAtrRat
+int   effStDir  = usingMtfSig ? mStDir  : cStDir
+int   effLCode  = usingMtfSig ? (newSigBar ? nz(mLCode, 0) : 0) : nz(cLCode, 0)
+int   effSCode  = usingMtfSig ? (newSigBar ? nz(mSCode, 0) : 0) : nz(cSCode, 0)
+
+// Non-Repainting Dual-EMA Higher-Timeframe Bias
+[htfClose, htfEma20, htfEma50] = request.security(syminfo.tickerid, htfUsed, [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1]], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+bool htfBull = not useHtfBias or ((na(htfEma50) or htfClose > htfEma50) and (na(htfEma20) or htfClose > htfEma20))
+bool htfBear = not useHtfBias or ((na(htfEma50) or htfClose < htfEma50) and (na(htfEma20) or htfClose < htfEma20))
+
+// =============================================================================
+// 4. LIVE TRADE TRACKER & VISUAL BOX ENGINE
+// =============================================================================
+bool inSessRaw = not na(time(timeframe.period, sessWindow, sessTz))
+bool inSession = (not useSession) or (sigSec >= 3600) or inSessRaw
+
+var int    posDir        = 0
+var int    entryBar      = na
+var float  entryPx       = na
+var float  riskDist      = na
+var float  activeStop    = na
+var float  lastExitPx    = na
+var float  tp1Px         = na
+var float  tp2Px         = na
+var float  tp3Px         = na
+var bool   tp1Hit        = false
+var bool   tp2Hit        = false
+var float  remFrac       = 1.0
+var float  curTradeR     = 0.0
+var string activeTag     = ""
+
+var int    tradesToday    = 0
+var float  dayRealizedR   = 0.0
+var bool   dailyLocked    = false
+var int    sigBarCounter  = 0
+var int    lastLossSigBar = -10000
+var int    totalTrades    = 0
+var int    winTrades      = 0
+var float  grossWinR      = 0.0
+var float  grossLossR     = 0.0
+var float  totalNetR      = 0.0
+
+var line   lnEntry   = na
+var line   lnStop    = na
+var line   lnTp1     = na
+var line   lnTp2     = na
+var line   lnTp3     = na
+var box    bxRisk    = na
+var box    bxReward  = na
+var label  lbEntry   = na
+var label  lbStop    = na
+var label  lbTp1     = na
+var label  lbTp2     = na
+var label  lbTp3     = na
+
+bool evtNewBuy   = false
+bool evtNewSell  = false
+bool evtTp1Hit   = false
+bool evtTp2Hit   = false
+bool evtTp3Hit   = false
+bool evtSlHit    = false
+bool evtBeTrail  = false
+
+if not usingMtfSig or newSigBar
+    sigBarCounter += 1
+
+if chgDay
+    tradesToday  := 0
+    dayRealizedR := 0.0
+    dailyLocked  := false
+
+f_clearPriceTags() =>
+    if not na(lbEntry)
+        label.delete(lbEntry)
+    if not na(lbStop)
+        label.delete(lbStop)
+    if not na(lbTp1)
+        label.delete(lbTp1)
+    if not na(lbTp2)
+        label.delete(lbTp2)
+    if not na(lbTp3)
+        label.delete(lbTp3)
+
+f_clearShapes() =>
+    if not na(lnEntry)
+        line.delete(lnEntry)
+    if not na(lnStop)
+        line.delete(lnStop)
+    if not na(lnTp1)
+        line.delete(lnTp1)
+    if not na(lnTp2)
+        line.delete(lnTp2)
+    if not na(lnTp3)
+        line.delete(lnTp3)
+    if not na(bxRisk)
+        box.delete(bxRisk)
+    if not na(bxReward)
+        box.delete(bxReward)
+
+f_freezeShapes(int endX) =>
+    if not na(lnEntry)
+        line.set_x2(lnEntry, endX)
+    if not na(lnStop)
+        line.set_x2(lnStop, endX)
+    if not na(lnTp1) and not tp1Hit
+        line.set_x2(lnTp1, endX)
+    if not na(lnTp2) and not tp2Hit
+        line.set_x2(lnTp2, endX)
+    if not na(lnTp3)
+        line.set_x2(lnTp3, endX)
+    if not na(bxRisk)
+        box.set_right(bxRisk, endX)
+    if not na(bxReward)
+        box.set_right(bxReward, endX)
+
+// --- A. Manage Open Trade (Conservative SL-First + Honest Gap Fill) ---
+if posDir != 0 and bar_index > nz(entryBar, bar_index)
+    bool  closedNow = false
+    float f1 = useAnyTp1 ? (tp1Pct / 100.0) : 0.0
+    float f2 = use3Tier ? math.min(tp2Pct / 100.0, math.max(0.0, 1.0 - f1)) : 0.0
+
+    if posDir == 1
+        if low <= activeStop
+            float fillEx = math.min(open, activeStop)
+            float exR    = ((fillEx - entryPx) / riskDist) * remFrac
+            lastExitPx   := fillEx
+            curTradeR    += exR
+            dayRealizedR += exR
+            totalTrades  += 1
+            totalNetR    += curTradeR
+            if curTradeR > 0.0
+                winTrades += 1
+                grossWinR += curTradeR
+            else
+                grossLossR     += math.abs(curTradeR)
+                lastLossSigBar := sigBarCounter
+            if tp1Hit or fillEx >= entryPx
+                evtBeTrail := true
+                if showExitTags
+                    label.new(bar_index, fillEx, (tp2Hit ? "LOCK " : "BE/TR ") + (curTradeR >= 0 ? "+" : "") + str.tostring(curTradeR, "0.00") + "R", style = label.style_label_up, color = color.new(#0284c7, 5), textcolor = color.white, size = size.tiny)
+            else
+                evtSlHit := true
+                if showExitTags
+                    label.new(bar_index, fillEx, "SL " + str.tostring(curTradeR, "0.00") + "R", style = label.style_label_up, color = color.new(#dc2626, 5), textcolor = color.white, size = size.tiny)
+            f_freezeShapes(bar_index)
+            f_clearPriceTags()
+            posDir := 0
+            closedNow := true
+        else
+            if useAnyTp1 and not tp1Hit and high >= tp1Px
+                float leg1 = tp1R * f1
+                curTradeR    += leg1
+                dayRealizedR += leg1
+                remFrac      := math.max(0.0, remFrac - f1)
+                tp1Hit       := true
+                evtTp1Hit    := true
+                activeStop   := math.max(activeStop, entryPx + riskDist * beBufferR)
+                if showExitTags
+                    label.new(bar_index, tp1Px, "TP1 +" + str.tostring(tp1R, "0.00") + "R (SL->BE)", style = label.style_label_down, color = color.new(#16a34a, 10), textcolor = color.white, size = size.tiny)
+                if not na(lnTp1)
+                    line.set_x2(lnTp1, bar_index)
+                    line.set_style(lnTp1, line.style_dotted)
+            if use3Tier and tp1Hit and not tp2Hit and high >= tp2Px and remFrac > 0.001
+                float take2 = math.min(remFrac, f2)
+                float leg2  = tp2R * take2
+                curTradeR    += leg2
+                dayRealizedR += leg2
+                remFrac      := math.max(0.0, remFrac - take2)
+                tp2Hit       := true
+                evtTp2Hit    := true
+                activeStop   := math.max(activeStop, tp1Px)
+                if showExitTags
+                    label.new(bar_index, tp2Px, "TP2 +" + str.tostring(tp2R, "0.0") + "R (SL->TP1)", style = label.style_label_down, color = color.new(#15803d, 5), textcolor = color.white, size = size.tiny)
+                if not na(lnTp2)
+                    line.set_x2(lnTp2, bar_index)
+                    line.set_style(lnTp2, line.style_dotted)
+            if high >= tp3Px and remFrac > 0.001
+                float leg3 = tp3R * remFrac
+                lastExitPx   := tp3Px
+                curTradeR    += leg3
+                dayRealizedR += leg3
+                remFrac      := 0.0
+                totalTrades  += 1
+                winTrades    += 1
+                grossWinR    += curTradeR
+                totalNetR    += curTradeR
+                evtTp3Hit    := true
+                if showExitTags
+                    label.new(bar_index, tp3Px, (use3Tier ? "TP3 +" : "TP +") + str.tostring(curTradeR, "0.00") + "R", style = label.style_label_down, color = color.new(#166534, 0), textcolor = color.white, size = size.tiny)
+                f_freezeShapes(bar_index)
+                f_clearPriceTags()
+                posDir := 0
+                closedNow := true
+            else if remFrac <= 0.001
+                totalTrades += 1
+                winTrades   += 1
+                grossWinR   += curTradeR
+                totalNetR   += curTradeR
+                f_freezeShapes(bar_index)
+                f_clearPriceTags()
+                posDir := 0
+                closedNow := true
+
+        if not closedNow and posDir == 1 and (tp1Hit or not useAnyTp1) and barstate.isconfirmed and not na(effAtr) and (not usingMtfSig or newSigBar)
+            float trM = (use3Tier and tp2Hit) ? trail2Atr : trail1Atr
+            if trM > 0.0
+                activeStop := math.max(activeStop, close - effAtr * trM)
+
+    else if posDir == -1
+        if high >= activeStop
+            float fillEx = math.max(open, activeStop)
+            float exR    = ((entryPx - fillEx) / riskDist) * remFrac
+            lastExitPx   := fillEx
+            curTradeR    += exR
+            dayRealizedR += exR
+            totalTrades  += 1
+            totalNetR    += curTradeR
+            if curTradeR > 0.0
+                winTrades += 1
+                grossWinR += curTradeR
+            else
+                grossLossR     += math.abs(curTradeR)
+                lastLossSigBar := sigBarCounter
+            if tp1Hit or fillEx <= entryPx
+                evtBeTrail := true
+                if showExitTags
+                    label.new(bar_index, fillEx, (tp2Hit ? "LOCK " : "BE/TR ") + (curTradeR >= 0 ? "+" : "") + str.tostring(curTradeR, "0.00") + "R", style = label.style_label_down, color = color.new(#0284c7, 5), textcolor = color.white, size = size.tiny)
+            else
+                evtSlHit := true
+                if showExitTags
+                    label.new(bar_index, fillEx, "SL " + str.tostring(curTradeR, "0.00") + "R", style = label.style_label_down, color = color.new(#dc2626, 5), textcolor = color.white, size = size.tiny)
+            f_freezeShapes(bar_index)
+            f_clearPriceTags()
+            posDir := 0
+            closedNow := true
+        else
+            if useAnyTp1 and not tp1Hit and low <= tp1Px
+                float leg1 = tp1R * f1
+                curTradeR    += leg1
+                dayRealizedR += leg1
+                remFrac      := math.max(0.0, remFrac - f1)
+                tp1Hit       := true
+                evtTp1Hit    := true
+                activeStop   := math.min(activeStop, entryPx - riskDist * beBufferR)
+                if showExitTags
+                    label.new(bar_index, tp1Px, "TP1 +" + str.tostring(tp1R, "0.00") + "R (SL->BE)", style = label.style_label_up, color = color.new(#16a34a, 10), textcolor = color.white, size = size.tiny)
+                if not na(lnTp1)
+                    line.set_x2(lnTp1, bar_index)
+                    line.set_style(lnTp1, line.style_dotted)
+            if use3Tier and tp1Hit and not tp2Hit and low <= tp2Px and remFrac > 0.001
+                float take2 = math.min(remFrac, f2)
+                float leg2  = tp2R * take2
+                curTradeR    += leg2
+                dayRealizedR += leg2
+                remFrac      := math.max(0.0, remFrac - take2)
+                tp2Hit       := true
+                evtTp2Hit    := true
+                activeStop   := math.min(activeStop, tp1Px)
+                if showExitTags
+                    label.new(bar_index, tp2Px, "TP2 +" + str.tostring(tp2R, "0.0") + "R (SL->TP1)", style = label.style_label_up, color = color.new(#15803d, 5), textcolor = color.white, size = size.tiny)
+                if not na(lnTp2)
+                    line.set_x2(lnTp2, bar_index)
+                    line.set_style(lnTp2, line.style_dotted)
+            if low <= tp3Px and remFrac > 0.001
+                float leg3 = tp3R * remFrac
+                lastExitPx   := tp3Px
+                curTradeR    += leg3
+                dayRealizedR += leg3
+                remFrac      := 0.0
+                totalTrades  += 1
+                winTrades    += 1
+                grossWinR    += curTradeR
+                totalNetR    += curTradeR
+                evtTp3Hit    := true
+                if showExitTags
+                    label.new(bar_index, tp3Px, (use3Tier ? "TP3 +" : "TP +") + str.tostring(curTradeR, "0.00") + "R", style = label.style_label_up, color = color.new(#166534, 0), textcolor = color.white, size = size.tiny)
+                f_freezeShapes(bar_index)
+                f_clearPriceTags()
+                posDir := 0
+                closedNow := true
+            else if remFrac <= 0.001
+                totalTrades += 1
+                winTrades   += 1
+                grossWinR   += curTradeR
+                totalNetR   += curTradeR
+                f_freezeShapes(bar_index)
+                f_clearPriceTags()
+                posDir := 0
+                closedNow := true
+
+        if not closedNow and posDir == -1 and (tp1Hit or not useAnyTp1) and barstate.isconfirmed and not na(effAtr) and (not usingMtfSig or newSigBar)
+            float trM = (use3Tier and tp2Hit) ? trail2Atr : trail1Atr
+            if trM > 0.0
+                activeStop := math.min(activeStop, close + effAtr * trM)
+
+if useDayGuard and dayRealizedR <= -maxDayLossR
+    dailyLocked := true
+
+// --- B. Detect New Confirmed Signal When Flat ---
+bool inCooldown  = (sigBarCounter - lastLossSigBar) <= coolBars
+bool underDayCap = not useDayGuard or (tradesToday < maxTradesD and not dailyLocked)
+bool canSignal   = barstate.isconfirmed and posDir == 0 and inSession and underDayCap and not inCooldown and not na(effAtr) and effAtr > 0.0
+bool allowLong   = tradeDir == "Long & Short" or tradeDir == "Long Only"
+bool allowShort  = tradeDir == "Long & Short" or tradeDir == "Short Only"
+bool goLong      = canSignal and allowLong  and effLCode > 0 and htfBull and effSCode == 0
+bool goShort     = canSignal and allowShort and effSCode > 0 and htfBear and effLCode == 0
+
+if goLong or goShort
+    if not keepHistory
+        f_clearShapes()
+    f_clearPriceTags()
+
+    int    side  = goLong ? 1 : -1
+    string trig  = (goLong ? effLCode : effSCode) == 1 ? "DONCH" : "KC"
+    float  rDist = math.max(effAtr * slAtrMult, close * (minStopPct / 100.0))
+
+    posDir     := side
+    entryBar   := bar_index
+    entryPx    := close
+    riskDist   := rDist
+    activeStop := close - side * rDist
+    tp1Px      := close + side * rDist * tp1R
+    tp2Px      := close + side * rDist * tp2R
+    tp3Px      := close + side * rDist * tp3R
+    tp1Hit     := false
+    tp2Hit     := false
+    remFrac    := 1.0
+    curTradeR  := 0.0
+    activeTag  := (side == 1 ? "BUY " : "SELL ") + trig
+    tradesToday += 1
+    evtNewBuy  := side == 1
+    evtNewSell := side == -1
+
+    string badgeTxt = activeTag + "\n@ " + str.tostring(close, format.mintick)
+    label.new(bar_index, side == 1 ? low - effAtr * 0.45 : high + effAtr * 0.45, badgeTxt, style = side == 1 ? label.style_label_up : label.style_label_down, color = side == 1 ? color.new(#16a34a, 0) : color.new(#dc2626, 0), textcolor = color.white, size = size.small)
+
+    if showBoxes
+        int x2 = bar_index + projBars
+        bxReward := box.new(bar_index, math.max(entryPx, tp3Px), x2, math.min(entryPx, tp3Px), border_color = color.new(#22c55e, 65), bgcolor = color.new(#22c55e, 90))
+        bxRisk   := box.new(bar_index, math.max(entryPx, activeStop), x2, math.min(entryPx, activeStop), border_color = color.new(#ef4444, 65), bgcolor = color.new(#ef4444, 88))
+        lnEntry  := line.new(bar_index, entryPx, x2, entryPx, color = color.new(color.white, 10), width = 2, style = line.style_solid)
+        lnStop   := line.new(bar_index, activeStop, x2, activeStop, color = color.new(#ef4444, 0), width = 2, style = line.style_solid)
+        lnTp1    := useAnyTp1 ? line.new(bar_index, tp1Px, x2, tp1Px, color = color.new(#86efac, 10), width = 1, style = line.style_dashed) : na
+        lnTp2    := use3Tier  ? line.new(bar_index, tp2Px, x2, tp2Px, color = color.new(#4ade80, 10), width = 1, style = line.style_dashed) : na
+        lnTp3    := line.new(bar_index, tp3Px, x2, tp3Px, color = color.new(#22c55e, 0), width = 2, style = line.style_solid)
+
+        lbEntry := label.new(x2, entryPx,    "ENTRY  " + str.tostring(entryPx, format.mintick), style = label.style_label_left, color = color.new(#334155, 5), textcolor = color.white, size = size.tiny)
+        lbStop  := label.new(x2, activeStop, "SL  " + str.tostring(activeStop, format.mintick) + " (-1.0R)", style = label.style_label_left, color = color.new(#dc2626, 5), textcolor = color.white, size = size.tiny)
+        lbTp1   := useAnyTp1 ? label.new(x2, tp1Px, "TP1 (" + str.tostring(tp1Pct, "#") + "%) " + str.tostring(tp1Px, format.mintick) + " (+" + str.tostring(tp1R, "0.00") + "R)", style = label.style_label_left, color = color.new(#16a34a, 15), textcolor = color.white, size = size.tiny) : na
+        lbTp2   := use3Tier  ? label.new(x2, tp2Px, "TP2 (" + str.tostring(tp2Pct, "#") + "%) " + str.tostring(tp2Px, format.mintick) + " (+" + str.tostring(tp2R, "0.0") + "R)", style = label.style_label_left, color = color.new(#15803d, 10), textcolor = color.white, size = size.tiny) : na
+        lbTp3   := label.new(x2, tp3Px, (use3Tier ? "TP3  " : "TP  ") + str.tostring(tp3Px, format.mintick) + " (+" + str.tostring(tp3R, "0.0") + "R)", style = label.style_label_left, color = color.new(#166534, 5), textcolor = color.white, size = size.tiny)
+
+// --- C. Extend & Update Live Position Boxes + Dynamic SL/BE/Lock Tags ---
+if posDir != 0 and showBoxes
+    int   x2        = bar_index + projBars
+    bool  stopInPro = (posDir == 1 and activeStop >= entryPx) or (posDir == -1 and activeStop <= entryPx)
+    float slRNow    = posDir == 1 ? (activeStop - entryPx) / riskDist : (entryPx - activeStop) / riskDist
+
+    if not na(lnEntry)
+        line.set_x2(lnEntry, x2)
+    if not na(lnStop)
+        line.set_x2(lnStop, x2)
+        line.set_y1(lnStop, activeStop)
+        line.set_y2(lnStop, activeStop)
+        line.set_color(lnStop, stopInPro ? color.new(#06b6d4, 0) : color.new(#ef4444, 0))
+    if not na(lnTp1) and not tp1Hit
+        line.set_x2(lnTp1, x2)
+    if not na(lnTp2) and not tp2Hit
+        line.set_x2(lnTp2, x2)
+    if not na(lnTp3)
+        line.set_x2(lnTp3, x2)
+    if not na(bxReward)
+        box.set_right(bxReward, x2)
+    if not na(bxRisk)
+        box.set_right(bxRisk, x2)
+        box.set_top(bxRisk, math.max(entryPx, activeStop))
+        box.set_bottom(bxRisk, math.min(entryPx, activeStop))
+        box.set_bgcolor(bxRisk, stopInPro ? color.new(#06b6d4, 86) : color.new(#ef4444, 88))
+        box.set_border_color(bxRisk, stopInPro ? color.new(#06b6d4, 55) : color.new(#ef4444, 65))
+
+    if not na(lbEntry)
+        label.set_x(lbEntry, x2)
+    if not na(lbStop)
+        label.set_x(lbStop, x2)
+        label.set_y(lbStop, activeStop)
+        string slPre = tp2Hit ? "LOCK SL  " : stopInPro ? "BE/TRAIL  " : "SL  "
+        label.set_text(lbStop, slPre + str.tostring(activeStop, format.mintick) + " (" + (slRNow >= 0.0 ? "+" : "") + str.tostring(slRNow, "0.00") + "R)")
+        label.set_color(lbStop, stopInPro ? color.new(#0284c7, 5) : color.new(#dc2626, 5))
+    if not na(lbTp1)
+        label.set_x(lbTp1, x2)
+        if tp1Hit
+            label.set_text(lbTp1, "TP1 HIT  " + str.tostring(tp1Px, format.mintick))
+            label.set_color(lbTp1, color.new(#475569, 20))
+    if not na(lbTp2)
+        label.set_x(lbTp2, x2)
+        if tp2Hit
+            label.set_text(lbTp2, "TP2 HIT  " + str.tostring(tp2Px, format.mintick))
+            label.set_color(lbTp2, color.new(#475569, 20))
+    if not na(lbTp3)
+        label.set_x(lbTp3, x2)
+
+// =============================================================================
+// 5. LOT CALCULATOR & DYNAMIC ALERTS (READABLE OR JSON WEBHOOK)
+// =============================================================================
+float riskDollars = acctBalance * (riskPct / 100.0)
+float unitRiskUsd = not na(riskDist) ? riskDist * math.max(syminfo.pointvalue, 1e-6) : na
+float liveUnits   = posDir != 0 and not na(unitRiskUsd) and unitRiskUsd > 0.0 ? riskDollars / unitRiskUsd : na
+float liveLots    = not na(liveUnits) and contractSz > 0.0 ? liveUnits / contractSz : na
+bool  isJsonAlert = alertFormat == "JSON Webhook"
+
+if evtNewBuy or evtNewSell
+    string sideStr = evtNewBuy ? "buy" : "sell"
+    string txtMsg  = syminfo.ticker + " [" + sigTf + "] " + activeTag + " | Entry: " + str.tostring(entryPx, format.mintick) + " | SL: " + str.tostring(activeStop, format.mintick) + " | TP1: " + str.tostring(tp1Px, format.mintick) + " | TP2: " + str.tostring(tp2Px, format.mintick) + " | TP3: " + str.tostring(tp3Px, format.mintick) + " | Lots: " + str.tostring(nz(liveLots, 0.0), "0.00")
+    string jsonMsg = '{"event":"entry","symbol":"' + syminfo.ticker + '","tf":"' + sigTf + '","side":"' + sideStr + '","tag":"' + activeTag + '","entry":' + str.tostring(entryPx, format.mintick) + ',"sl":' + str.tostring(activeStop, format.mintick) + ',"tp1":' + str.tostring(tp1Px, format.mintick) + ',"tp2":' + str.tostring(tp2Px, format.mintick) + ',"tp3":' + str.tostring(tp3Px, format.mintick) + ',"lots":' + str.tostring(nz(liveLots, 0.0), "0.00") + '}'
+    alert(isJsonAlert ? jsonMsg : txtMsg, alert.freq_once_per_bar_close)
+
+if evtTp1Hit
+    string txt1  = syminfo.ticker + " TP1 HIT @ " + str.tostring(tp1Px, format.mintick) + " — Close " + str.tostring(tp1Pct, "#") + "% & Move SL -> " + str.tostring(activeStop, format.mintick)
+    string json1 = '{"event":"tp1","symbol":"' + syminfo.ticker + '","price":' + str.tostring(tp1Px, format.mintick) + ',"close_pct":' + str.tostring(tp1Pct, "#") + ',"new_sl":' + str.tostring(activeStop, format.mintick) + '}'
+    alert(isJsonAlert ? json1 : txt1, alert.freq_once_per_bar)
+
+if evtTp2Hit
+    string txt2  = syminfo.ticker + " TP2 HIT @ " + str.tostring(tp2Px, format.mintick) + " — Close " + str.tostring(tp2Pct, "#") + "% & Lock SL -> " + str.tostring(activeStop, format.mintick)
+    string json2 = '{"event":"tp2","symbol":"' + syminfo.ticker + '","price":' + str.tostring(tp2Px, format.mintick) + ',"close_pct":' + str.tostring(tp2Pct, "#") + ',"new_sl":' + str.tostring(activeStop, format.mintick) + '}'
+    alert(isJsonAlert ? json2 : txt2, alert.freq_once_per_bar)
+
+if evtTp3Hit
+    string txt3  = syminfo.ticker + " TP3 FULL TARGET @ " + str.tostring(tp3Px, format.mintick) + " (+" + str.tostring(curTradeR, "0.00") + "R)"
+    string json3 = '{"event":"tp3","symbol":"' + syminfo.ticker + '","price":' + str.tostring(tp3Px, format.mintick) + ',"net_r":' + str.tostring(curTradeR, "0.00") + '}'
+    alert(isJsonAlert ? json3 : txt3, alert.freq_once_per_bar)
+
+if evtSlHit or evtBeTrail
+    float  exPx  = nz(lastExitPx, activeStop)
+    string txtE  = syminfo.ticker + (evtBeTrail ? " TRAIL/BE EXIT @ " : " SL HIT @ ") + str.tostring(exPx, format.mintick) + " (" + str.tostring(curTradeR, "0.00") + "R)"
+    string jsonE = '{"event":"' + (evtBeTrail ? "trail_exit" : "stop_loss") + '","symbol":"' + syminfo.ticker + '","price":' + str.tostring(exPx, format.mintick) + ',"net_r":' + str.tostring(curTradeR, "0.00") + '}'
+    alert(isJsonAlert ? jsonE : txtE, alert.freq_once_per_bar)
+
+alertcondition(evtNewBuy,  title = "ApexGold: BUY Signal",             message = "ApexGold BUY on {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evtNewSell, title = "ApexGold: SELL Signal",            message = "ApexGold SELL on {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evtTp1Hit,  title = "ApexGold: TP1 Hit (Move SL->BE)",  message = "ApexGold TP1 hit on {{ticker}} — scale out & move SL to breakeven")
+alertcondition(evtTp2Hit,  title = "ApexGold: TP2 Hit (Lock SL->TP1)", message = "ApexGold TP2 hit on {{ticker}} — scale out & lock SL at TP1")
+alertcondition(evtTp3Hit,  title = "ApexGold: TP3 Full Target",        message = "ApexGold TP3 full runner target hit on {{ticker}}")
+alertcondition(evtSlHit or evtBeTrail, title = "ApexGold: Exit Hit",   message = "ApexGold position exited on {{ticker}}")
+
+// =============================================================================
+// 6. OVERLAYS & LIVE COPY-READY ORDER TICKET HUD
+// =============================================================================
+plot(showOverlay ? effE50    : na, "EMA 50",        color = color.new(#2962ff, 25), linewidth = 2)
+plot(showOverlay ? effE200   : na, "EMA 200",       color = color.new(#ff9800, 20), linewidth = 2)
+plot(showOverlay ? effVwap   : na, "Anchored VWAP", color = color.new(#e040fb, 35), linewidth = 1, style = plot.style_circles)
+plot(showOverlay ? effStBand : na, "SuperTrend",    color = effStDir == 1 ? color.new(#22c55e, 20) : color.new(#ef4444, 20), linewidth = 2, style = plot.style_linebr)
+plot(showOverlay ? effDHi    : na, "Donchian High", color = color.new(#22c55e, 75), linewidth = 1)
+plot(showOverlay ? effDLo    : na, "Donchian Low",  color = color.new(#ef4444, 75), linewidth = 1)
+
+string hudPos = hudPosStr == "Top Right" ? position.top_right : hudPosStr == "Bottom Left" ? position.bottom_left : hudPosStr == "Top Left" ? position.top_left : position.bottom_right
+var table hud = table.new(hudPos, 2, 14, bgcolor = color.new(#0f172a, 8), border_color = color.new(#334155, 25), border_width = 1, frame_color = color.new(#475569, 20), frame_width = 1)
+
+if showHud and barstate.islast
+    float  hudMinV   = (sigSec < 3600 or not autoSwingVol) ? minVolRatio : 0.85
+    float  hudMaxV   = (sigSec < 3600 or not autoSwingVol) ? maxVolRatio : 99.0
+    string volTag    = effAtrRat < hudMinV ? "CHOP" : effAtrRat > hudMaxV ? "SPIKE" : "SWEET SPOT"
+    color  volCol    = effAtrRat >= hudMinV and effAtrRat <= hudMaxV ? #22c55e : #f59e0b
+    string regimeTxt = htfBull and effStDir == 1 ? "BULL MOMENTUM" : htfBear and effStDir == -1 ? "BEAR MOMENTUM" : "MIXED / CHOP"
+    color  regimeCol = htfBull and effStDir == 1 ? #22c55e : htfBear and effStDir == -1 ? #ef4444 : #f59e0b
+    string stateTxt  = posDir != 0 ? activeTag + (tp2Hit ? " [LOCK]" : tp1Hit ? " [BE]" : "") : dailyLocked ? "PAUSED (DAY LOSS)" : (useDayGuard and tradesToday >= maxTradesD ? "DAY CAP REACHED" : inSession ? "SCANNING LIVE" : "OFF-SESSION")
+    color  stateCol  = posDir == 1 ? #22c55e : posDir == -1 ? #ef4444 : (dailyLocked or (useDayGuard and tradesToday >= maxTradesD)) ? #ef4444 : inSession ? #38bdf8 : #f59e0b
+
+    float  openLegR  = posDir == 1 ? ((close - entryPx) / riskDist) * remFrac : posDir == -1 ? ((entryPx - close) / riskDist) * remFrac : 0.0
+    float  floatTotR = posDir != 0 ? (curTradeR + openLegR) : 0.0
+    float  floatUsd  = floatTotR * riskDollars
+    float  winRate   = totalTrades > 0 ? (float(winTrades) / float(totalTrades)) * 100.0 : 0.0
+    float  pf        = grossLossR > 0.0 ? grossWinR / grossLossR : (grossWinR > 0.0 ? 99.9 : 0.0)
+    bool   stopSafe  = posDir != 0 and ((posDir == 1 and activeStop >= entryPx) or (posDir == -1 and activeStop <= entryPx))
+
+    table.cell(hud, 0, 0,  "APEX GOLD PRO LIVE",    text_color = color.white, text_size = size.small, bgcolor = color.new(#1e293b, 0), text_halign = text.align_left)
+    table.cell(hud, 1, 0,  sigTf + " -> " + htfUsed, text_color = #38bdf8, text_size = size.small, bgcolor = color.new(#1e293b, 0), text_halign = text.align_right)
+    table.cell(hud, 0, 1,  "Trade Status",          text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 1,  stateTxt,                text_color = stateCol, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 2,  "Entry Price",           text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 2,  posDir != 0 ? str.tostring(entryPx, format.mintick) : "--", text_color = color.white, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 3,  stopSafe ? "Locked / Trail SL" : "Stop Loss", text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 3,  posDir != 0 ? str.tostring(activeStop, format.mintick) + " (" + str.tostring(riskDist, format.mintick) + ")" : "--", text_color = posDir != 0 ? (stopSafe ? #38bdf8 : #ef4444) : #64748b, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 4,  useAnyTp1 ? "TP1 (" + str.tostring(tp1Pct, "#") + "%)" : "TP1 (Off)", text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 4,  posDir != 0 and useAnyTp1 ? (tp1Hit ? "HIT @ " : "") + str.tostring(tp1Px, format.mintick) : "--", text_color = posDir != 0 and useAnyTp1 ? (tp1Hit ? #94a3b8 : #86efac) : #64748b, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 5,  use3Tier ? "TP2 (" + str.tostring(tp2Pct, "#") + "%)" : "TP2 (Off)", text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 5,  posDir != 0 and use3Tier ? (tp2Hit ? "HIT @ " : "") + str.tostring(tp2Px, format.mintick) : "--", text_color = posDir != 0 and use3Tier ? (tp2Hit ? #94a3b8 : #4ade80) : #64748b, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 6,  use3Tier ? "TP3 (Runner)" : "Final Target", text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 6,  posDir != 0 ? str.tostring(tp3Px, format.mintick) + " (+" + str.tostring(tp3R, "0.0") + "R)" : "--", text_color = posDir != 0 ? #22c55e : #64748b, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 7,  "Lot Size (" + str.tostring(riskPct, "0.0") + "%)", text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 7,  posDir != 0 ? str.tostring(liveLots, "0.00") + " lots (" + str.tostring(liveUnits, "0.0") + "u)" : "Risk $" + str.tostring(riskDollars, "#"), text_color = #fbbf24, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 8,  "Floating P&L",          text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 8,  posDir != 0 ? (floatTotR >= 0 ? "+" : "") + str.tostring(floatTotR, "0.00") + "R (" + (floatUsd >= 0 ? "+$" : "-$") + str.tostring(math.abs(floatUsd), "0.0") + ")" : "--", text_color = posDir == 0 ? #64748b : floatTotR >= 0 ? #22c55e : #ef4444, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 9,  "Regime",                text_color = #cbd5e1, text_size = size.tiny, bgcolor = color.new(#1e293b, 40), text_halign = text.align_left)
+    table.cell(hud, 1, 9,  regimeTxt,               text_color = regimeCol, text_size = size.tiny, bgcolor = color.new(#1e293b, 40), text_halign = text.align_right)
+    table.cell(hud, 0, 10, "Vol Band",              text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 10, str.tostring(effAtrRat, "0.00") + "x [" + volTag + "]", text_color = volCol, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 11, "ADX / RSI(14)",         text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 11, str.tostring(effAdx, "0.0") + "  |  " + str.tostring(effRsi, "0.0"), text_color = color.white, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 12, "Chart WinRate",         text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 12, str.tostring(winRate, "0.0") + "% (" + str.tostring(totalTrades) + ") | PF " + str.tostring(pf, "0.00"), text_color = winRate >= 55.0 ? #22c55e : #f59e0b, text_size = size.tiny, text_halign = text.align_right)
+    table.cell(hud, 0, 13, "Chart Net R",           text_color = #cbd5e1, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(hud, 1, 13, (totalNetR >= 0 ? "+" : "") + str.tostring(totalNetR, "0.0") + "R  |  Today " + str.tostring(tradesToday) + "/" + str.tostring(maxTradesD), text_color = totalNetR >= 0 ? #22c55e : #ef4444, text_size = size.tiny, text_halign = text.align_right)

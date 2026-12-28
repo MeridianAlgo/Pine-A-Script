@@ -1,0 +1,22 @@
+//@id alligator
+//@name.en Williams Alligator
+//@name.zh 威廉鳄鱼线
+//@short Alligator
+//@category moving averages
+//@aliases Alligator Bill Williams jaw teeth lips 鳄鱼线 威廉 颚 齿 唇
+//@desc.en Bill Williams' three smoothed averages, shifted into the future: jaw, teeth and lips.
+//@desc.zh Bill Williams 的三条平滑均线（颚、齿、唇），各自向右平移。
+//@formula SMMA(hl2, 13) shifted 8, SMMA(hl2, 8) shifted 5, SMMA(hl2, 5) shifted 3
+//@source B. Williams, Trading Chaos; New Trading Dimensions (1998)
+//@version=6
+indicator("Williams Alligator", "Alligator", overlay = true)
+src = input.source(hl2, "Source")
+jawLen = input.int(13, "Jaw length", minval = 1, maxval = 1000, step = 1, group = "Lengths")
+teethLen = input.int(8, "Teeth length", minval = 1, maxval = 1000, step = 1, group = "Lengths")
+lipsLen = input.int(5, "Lips length", minval = 1, maxval = 1000, step = 1, group = "Lengths")
+jawShift = input.int(8, "Jaw offset", minval = -500, maxval = 500, step = 1, group = "Offsets")
+teethShift = input.int(5, "Teeth offset", minval = -500, maxval = 500, step = 1, group = "Offsets")
+lipsShift = input.int(3, "Lips offset", minval = -500, maxval = 500, step = 1, group = "Offsets")
+plot(ta.rma(src, jawLen), "Jaw", color = #2962ff, offset = jawShift)
+plot(ta.rma(src, teethLen), "Teeth", color = #e91e63, offset = teethShift)
+plot(ta.rma(src, lipsLen), "Lips", color = #43a047, offset = lipsShift)

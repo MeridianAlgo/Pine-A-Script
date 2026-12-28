@@ -1,0 +1,17 @@
+//@id adr_bars
+//@name.en Advance/Decline Ratio of Bars
+//@name.zh K 线涨跌比
+//@short ADR Bars
+//@category breadth & calendar
+//@aliases ADR advance decline ratio bars up down 涨跌比 阳线 阴线 腾落
+//@desc.en How many of the last N bars rose for each one that fell.
+//@desc.zh 最近 N 根 K 线中，上涨根数与下跌根数之比。
+//@formula ratio = (bars with close > open)/(bars with close < open) over 9 bars
+//@source S. B. Achelis, Technical Analysis from A to Z, "Advance/Decline Ratio", counted on bars instead of stocks
+//@version=6
+indicator("Advance/Decline Ratio of Bars", "ADR Bars", format = format.price, precision = 2)
+len = input.int(9, "Length", minval = 1, maxval = 1000, step = 1)
+ups = math.sum(close > open ? 1 : 0, len)
+downs = math.sum(close < open ? 1 : 0, len)
+hline(1, "Equal", color = #787b86, linestyle = hline.style_dashed)
+plot(downs == 0 ? na : ups / downs, "ADRB", color = #2962ff, linewidth = 2)

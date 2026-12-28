@@ -1,0 +1,78 @@
+//@id auto_fib_retracement
+//@name.en Auto Fib Retracement
+//@name.zh 自动斐波那契回撤
+//@short Auto Fib
+//@category trend
+//@aliases auto fib Fibonacci retracement levels 斐波那契 回撤 黄金分割 自动
+//@desc.en Finds the last large swing by itself and draws the Fibonacci retracement levels on it.
+//@desc.zh 自动找出最近一段大波动并画出斐波那契回撤位。
+//@formula level(k) = end + k*(start - end), k = 0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, …; swings need a move of 3*ATR(10)
+//@source J. J. Murphy, Technical Analysis of the Financial Markets, ch. 13
+//@version=6
+indicator("Auto Fib Retracement", "Auto Fib", overlay = true)
+deviation = input.float(3.0, "Deviation (ATRs)", minval = 0.1, maxval = 50, step = 0.5, tooltip = "How many average true ranges a move needs to count as a swing.")
+depth = input.int(10, "Depth", minval = 2, maxval = 500, step = 1)
+reverse_ = input.bool(false, "Reverse")
+extendRight = input.bool(true, "Extend lines right")
+showLabels = input.bool(true, "Show levels and prices")
+showExt = input.bool(true, "Show 1.618 and 2.618")
+// Swing points: a high (or low) beyond every bar on both sides of it. A swing the
+// same way as the last one replaces it when it goes further; one the other way
+// counts when the move is large enough.
+half = math.max(int(depth / 2), 1)
+swingHigh = ta.pivothigh(high, half, half)
+swingLow = ta.pivotlow(low, half, half)
+var array<int> pX = array.new_int()
+var array<float> pY = array.new_float()
+var array<int> pD = array.new_int()
+addSwing(float y, int d, float need) =>
+    n = array.size(pX)
+    if n > 0 and array.get(pD, math.max(n - 1, 0)) == d
+        if (y - array.get(pY, n - 1)) * d > 0
+            array.set(pX, n - 1, bar_index - half)
+            array.set(pY, n - 1, y)
+            2
+        else
+            0
+    else if n == 0 or math.abs(y - array.get(pY, math.max(n - 1, 0))) >= need
+        array.push(pX, bar_index - half)
+        array.push(pY, y)
+        array.push(pD, d)
+        1
+    else
+        0
+need = nz(ta.atr(10)) * deviation
+if not na(swingHigh)
+    addSwing(swingHigh, 1, need)
+if not na(swingLow)
+    addSwing(swingLow, -1, need)
+var array<line> lines = array.new_line()
+var array<label> texts = array.new_label()
+level(int x, float a, float b, float k, color c) =>
+    y = b + k * (a - b)
+    array.push(lines, line.new(x, y, bar_index, y, color = c, extend = extendRight ? extend.right : extend.none))
+    if showLabels
+        array.push(texts, label.new(x, y, str.tostring(k) + " (" + str.tostring(y, format.mintick) + ")", style = label.style_label_right, color = color.new(c, 100), textcolor = c, size = size.small))
+if barstate.islast and array.size(pX) > 1
+    for l in lines
+        line.delete(l)
+    for t in texts
+        label.delete(t)
+    array.clear(lines)
+    array.clear(texts)
+    n = array.size(pX)
+    x = array.get(pX, n - 2)
+    start = array.get(pY, reverse_ ? n - 1 : n - 2)
+    end_ = array.get(pY, reverse_ ? n - 2 : n - 1)
+    array.push(lines, line.new(array.get(pX, n - 2), array.get(pY, n - 2), array.get(pX, n - 1), array.get(pY, n - 1), color = #787b86, style = line.style_dashed))
+    level(x, start, end_, 0, #787b86)
+    level(x, start, end_, 0.236, #ef5350)
+    level(x, start, end_, 0.382, #ff9800)
+    level(x, start, end_, 0.5, #43a047)
+    level(x, start, end_, 0.618, #00897b)
+    level(x, start, end_, 0.786, #00acc1)
+    level(x, start, end_, 1, #787b86)
+    if showExt
+        level(x, start, end_, 1.618, #2962ff)
+        level(x, start, end_, 2.618, #ab47bc)
+plot(array.size(pY) > 0 ? array.last(pY) : na, "Last swing", display = display.data_window)

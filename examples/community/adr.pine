@@ -1,0 +1,16 @@
+//@id adr
+//@name.en Average Day Range
+//@name.zh 平均日波幅
+//@short ADR
+//@category volatility
+//@aliases ADR average day range daily 平均日波幅 日振幅
+//@desc.en The average height of the last N bars, gaps not counted.
+//@desc.zh 最近 N 根 K 线高低差的平均值，不含跳空。
+//@formula ADR = SMA(high - low, 14)
+//@source J. J. Murphy, Technical Analysis of the Financial Markets (price ranges)
+//@version=6
+indicator("Average Day Range", "ADR", format = format.price, precision = 4)
+len = input.int(14, "Length", minval = 1, maxval = 1000, step = 1)
+range_ = ta.sma(high - low, len)
+plot(range_, "ADR", color = #2962ff, linewidth = 2)
+plot(range_ / close * 100, "ADR % of price", color = #787b86, display = display.data_window)

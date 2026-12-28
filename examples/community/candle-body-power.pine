@@ -1,0 +1,24 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Candle Body Power Indicator", shorttitle="CBPI", overlay=false)
+
+length = input.int(14, "Bar Sayısı", minval=1, tooltip="Karşılaştırma yapılacak bar sayısı")
+
+govde = math.abs(close - open)
+
+yukselis_govde = close > open ? govde : 0.0
+dusus_govde    = close < open ? govde : 0.0
+
+yukselis_toplam = math.sum(yukselis_govde, length)
+dusus_toplam    = math.sum(dusus_govde,    length)
+
+fark = yukselis_toplam - dusus_toplam
+
+col = fark >= 0 ? color.new(color.green, 20) : color.new(color.red, 20)
+
+plot(fark,            "Gövde Farkı",  style=plot.style_histogram, color=col, linewidth=2)
+hline(0, "Sıfır",     color=color.gray, linestyle=hline.style_dashed)
+plot(yukselis_toplam, "Alıcı Gövde",  color=color.new(color.green, 60), linewidth=1)
+plot(-dusus_toplam,   "Satıcı Gövde", color=color.new(color.red,   60), linewidth=1)

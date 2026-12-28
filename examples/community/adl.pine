@@ -1,0 +1,14 @@
+//@id adl
+//@name.en Accumulation/Distribution
+//@name.zh 累积/派发线
+//@short ADL
+//@category volume
+//@aliases ADL AD accumulation distribution Chaikin 累积 派发 收集
+//@desc.en A running total of volume, each bar weighed by where in its range it closed.
+//@desc.zh 以收盘在当根区间中的位置为权重累计成交量。
+//@formula ADL = sum(((close - low) - (high - close))/(high - low)*volume)
+//@source M. Chaikin; S. B. Achelis, Technical Analysis from A to Z
+//@version=6
+indicator("Accumulation/Distribution", "ADL", format = format.volume)
+flow = high == low ? 0 : (2 * close - low - high) / (high - low) * volume
+plot(ta.cum(flow), "Accumulation/Distribution", color = #7e57c2, linewidth = 2)

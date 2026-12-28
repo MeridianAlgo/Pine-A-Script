@@ -1,0 +1,227 @@
+//@version=5
+// Trade Toolkit
+// A TradingView indicator built from the closed set of patterns in Trade.
+// It shades territory by the silver 50-day and gold 200-day lines, names
+// confirmed setups where they confirm, and draws the wrong price from the
+// bar the rating is earned. Every feature has its own on/off switch.
+// There is no Price Meter, no Fibonacci Golden Zones, no blue Break
+// Labels, and no Retest Labels in this script.
+indicator("Trade Toolkit", overlay=true, max_labels_count=500, max_lines_count=500)
+
+// ---------- Switches (each feature turns on and off on its own) ----------
+showTerritory  = input.bool(true,  "Shaded territory",        group="Features")
+showZones      = input.bool(true,  "Liquidity Zones",         group="Features")
+showPanel      = input.bool(true,  "Setup panel",             group="Features")
+showBufferBand = input.bool(true,  "Buffer Band",             group="Features")
+showWrongLine  = input.bool(true,  "Wrong-Price Line",        group="Features")
+showStamps     = input.bool(true,  "Setup Stamps",            group="Features")
+
+bufferPct = input.float(3.00, "Buffer %", minval=0.0, step=0.25, group="Rules")
+zoneCount = input.int(4, "Liquidity Zones each side", minval=1, maxval=8, group="Rules")
+pivotLen  = input.int(10, "Swing pivot length", minval=3, group="Rules")
+
+buf = bufferPct / 100.0
+
+// ---------- The two lines: one silver, one gold, nothing else ----------
+silver = ta.sma(close, 50)
+gold   = ta.sma(close, 200)
+
+pSilver = plot(silver, "Silver 50-day", color=color.white, linewidth=2)
+pGold = plot(gold,   "Gold 200-day",   color=color.new(#FFD700, 0), linewidth=2)
+pClose = plot(close, "Close (fill anchor)", display=display.none)
+
+// ---------- Shaded territory, bar by bar, following the lines ----------
+// Green above silver (BUY/add territory, permission, not a signal),
+// amber between silver and gold (repair), red below gold.
+aboveSilver = close > silver
+betweenLines = close <= silver and close >= gold
+belowGold = close < gold
+
+fill(pClose, pSilver, color=showTerritory and aboveSilver ? color.new(#14532D, 35) : na, title="BUY/add territory")
+fill(pSilver, pGold, color=showTerritory ? color.new(#92600A, 40) : na, title="Repair territory")
+fill(pClose, pGold, color=showTerritory and belowGold ? color.new(#7F1D1D, 35) : na, title="SELL/take profit territory")
+
+// ---------- Buffer Band: close inside = unconfirmed, beyond = confirmed ----------
+silverUp = silver * (1 + buf)
+silverDn = silver * (1 - buf)
+goldUp   = gold * (1 + buf)
+goldDn   = gold * (1 - buf)
+
+pSilverUp = plot(showBufferBand ? silverUp : na, "Silver buffer top",    color=color.new(color.yellow, 70))
+pSilverDn = plot(showBufferBand ? silverDn : na, "Silver buffer bottom", color=color.new(color.yellow, 70))
+pGoldUp   = plot(showBufferBand ? goldUp   : na, "Gold buffer top",      color=color.new(color.yellow, 70))
+pGoldDn   = plot(showBufferBand ? goldDn   : na, "Gold buffer bottom",   color=color.new(color.yellow, 70))
+fill(pSilverUp, pSilverDn, color=color.new(color.yellow, 92), title="Buffer Band (silver)")
+fill(pGoldUp,   pGoldDn,   color=color.new(color.yellow, 92), title="Buffer Band (gold)")
+
+// ---------- Liquidity Zones from swing highs and lows ----------
+var line[] zoneLines = array.new_line()
+var label[] zoneLabels = array.new_label()
+
+addZone(_price, _isResistance) =>
+    _col = _isResistance ? color.new(color.red, 30) : color.new(color.teal, 30)
+    _ln = line.new(bar_index - 200, _price, bar_index, _price,
+         color=_col, width=1, extend=extend.right)
+    _lb = label.new(bar_index, _price,
+         (_isResistance ? "Liquidity Zone " : "Liquidity Zone ") + str.tostring(_price, format.mintick),
+         style=label.style_label_left, color=color.new(color.black, 40),
+         textcolor=_col, size=size.small)
+    array.push(zoneLines, _ln)
+    array.push(zoneLabels, _lb)
+    if array.size(zoneLines) > zoneCount * 2
+        line.delete(array.shift(zoneLines))
+        label.delete(array.shift(zoneLabels))
+
+ph = ta.pivothigh(high, pivotLen, pivotLen)
+pl = ta.pivotlow(low, pivotLen, pivotLen)
+if showZones and not na(ph)
+    addZone(ph, true)
+if showZones and not na(pl)
+    addZone(pl, false)
+
+// ---------- Confirmation: a close beyond the boundary by the buffer ----------
+confirmedAboveSilver = ta.crossover(close, silverUp)
+confirmedBelowSilver = ta.crossunder(close, silverDn)
+confirmedAboveGold   = ta.crossover(close, goldUp)
+confirmedBelowGold   = ta.crossunder(close, goldDn)
+
+goldenCross = ta.crossover(silver, gold) and silver > gold * (1 + buf)
+deathCross  = ta.crossunder(silver, gold) and silver < gold * (1 - buf)
+
+// ---------- Setup detection (closed set, book names) ----------
+// Breakout From a Base: close beyond the prior 50-bar ceiling by the buffer.
+baseTop = ta.highest(high, 50)[1]
+breakoutBase = ta.crossover(close, baseTop * (1 + buf))
+
+// Test of the Line: low tested gold inside the buffer, close back above silver.
+testedGold = low <= goldUp and low >= goldDn
+testOfLine = testedGold[1] and confirmedAboveSilver
+
+// Trend Intact: silver above gold and price reclaims silver after a pullback.
+trendIntact = silver > gold and confirmedAboveSilver and not testOfLine
+
+// Capitulation and Turn: heavy volume (3x normal) at a washed-out low, close up.
+volAvg = ta.sma(volume, 50)
+capitulationTurn = volume > volAvg * 3 and close > open and belowGold[1] and close > low[1]
+
+// Breakdown: close beyond the prior 50-bar floor by the buffer.
+baseFloor = ta.lowest(low, 50)[1]
+breakdown = ta.crossunder(close, baseFloor * (1 - buf))
+
+// Rectangle: tight 40-bar range (under 8% tall) resolved by a buffered close.
+rangeHigh = ta.highest(high, 40)
+rangeLow  = ta.lowest(low, 40)
+tightRange = (rangeHigh - rangeLow) / close < 0.08
+rectangleBreak = tightRange[1] and (ta.crossover(close, rangeHigh[1] * (1 + buf)) or ta.crossunder(close, rangeLow[1] * (1 - buf)))
+
+// ---------- Setup Stamps: one small symbol per setup family ----------
+plotshape(showStamps and breakoutBase, title="Breakout From a Base", style=shape.triangleup, location=location.belowbar, color=color.green, size=size.small, text="Breakout From a Base", textcolor=color.white)
+plotshape(showStamps and testOfLine, title="Test of the Line", style=shape.diamond, location=location.belowbar, color=color.new(#FFD700, 0), size=size.small, text="Test of the Line", textcolor=color.white)
+plotshape(showStamps and trendIntact, title="Trend Intact", style=shape.circle, location=location.abovebar, color=color.blue, size=size.small, text="Trend Intact", textcolor=color.white)
+plotshape(showStamps and goldenCross, title="Golden Cross", style=shape.triangleup, location=location.belowbar, color=color.new(#FFD700, 0), size=size.small, text="Golden Cross", textcolor=color.white)
+plotshape(showStamps and deathCross, title="Death Cross", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small, text="Death Cross", textcolor=color.white)
+plotshape(showStamps and capitulationTurn, title="Capitulation and Turn", style=shape.diamond, location=location.belowbar, color=color.purple, size=size.small, text="Capitulation and Turn", textcolor=color.white)
+plotshape(showStamps and breakdown, title="Breakdown", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small, text="Breakdown", textcolor=color.white)
+plotshape(showStamps and volume >= volAvg * 3, title="Volume 3x+", style=shape.xcross, location=location.belowbar, color=color.purple, size=size.small)
+plotshape(showStamps and rectangleBreak, title="Rectangle", style=shape.square, location=location.belowbar, color=color.orange, size=size.small, text="Rectangle", textcolor=color.white)
+
+// ---------- Rating, setup name, wrong price ----------
+var string setupName = "No Setup"
+var string rating = "HOLD"
+var float wrongPrice = na
+var int ratingBar = na
+
+if breakoutBase
+    setupName := "Breakout From a Base"
+    rating := "BUY/add"
+    wrongPrice := baseTop * (1 - buf)
+    ratingBar := bar_index
+if testOfLine
+    setupName := "Test of the Line"
+    rating := "HOLD"
+    wrongPrice := silver * (1 - buf)
+    ratingBar := bar_index
+if trendIntact
+    setupName := "Trend Intact"
+    rating := "BUY/add"
+    wrongPrice := silver * (1 - buf)
+    ratingBar := bar_index
+if goldenCross
+    setupName := "Golden Cross"
+    rating := "BUY/add"
+    wrongPrice := gold * (1 - buf)
+    ratingBar := bar_index
+if deathCross
+    setupName := "Death Cross"
+    rating := "SELL/take profit"
+    wrongPrice := gold * (1 + buf)
+    ratingBar := bar_index
+if capitulationTurn
+    setupName := "Capitulation and Turn"
+    rating := "HOLD"
+    wrongPrice := low * (1 - buf)
+    ratingBar := bar_index
+if breakdown
+    setupName := "Breakdown"
+    rating := "SELL/take profit"
+    wrongPrice := baseFloor * (1 + buf)
+    ratingBar := bar_index
+if rectangleBreak
+    setupName := "Rectangle"
+    rating := close > rangeHigh[1] ? "BUY/add" : "SELL/take profit"
+    wrongPrice := close > rangeHigh[1] ? rangeHigh[1] * (1 - buf) : rangeLow[1] * (1 + buf)
+    ratingBar := bar_index
+
+// Confirmed setups: distinct setup families confirmed in the last 250 bars.
+recent(_cond) => not na(ta.barssince(_cond)) and ta.barssince(_cond) <= 250
+confirmedCount = (recent(breakoutBase) ? 1 : 0) + (recent(testOfLine) ? 1 : 0) +
+     (recent(trendIntact) ? 1 : 0) + (recent(goldenCross) ? 1 : 0) +
+     (recent(deathCross) ? 1 : 0) + (recent(capitulationTurn) ? 1 : 0) +
+     (recent(breakdown) ? 1 : 0) + (recent(rectangleBreak) ? 1 : 0)
+
+// ---------- Wrong-Price Line: starts at the rating bar, runs forward ----------
+var line wrongLn = na
+var label wrongLb = na
+if showWrongLine and not na(wrongPrice) and barstate.islast
+    line.delete(wrongLn)
+    label.delete(wrongLb)
+    wrongLn := line.new(ratingBar, wrongPrice, bar_index, wrongPrice,
+         color=color.red, width=2, style=line.style_dashed, extend=extend.right)
+    wrongLb := label.new(bar_index, wrongPrice,
+         "WRONG-PRICE LINE " + str.tostring(wrongPrice, format.mintick),
+         style=label.style_label_left, color=color.red,
+         textcolor=color.white, size=size.small)
+
+// ---------- Setup panel ----------
+var table panel = table.new(position.top_right, 1, 5,
+     bgcolor=color.new(#0A1930, 10), border_color=#4998D8, border_width=2)
+if showPanel and barstate.islast
+    table.cell(panel, 0, 0, syminfo.ticker + " — " + str.tostring(confirmedCount) + " confirmed setups",
+         text_color=color.white, text_size=size.normal)
+    table.cell(panel, 0, 1, rating + ", wrong " +
+         (rating == "SELL/take profit" ? "above " : "below ") +
+         str.tostring(wrongPrice, format.mintick),
+         text_color=color.white, text_size=size.normal)
+    table.cell(panel, 0, 2, "Silver " + str.tostring(silver, format.mintick) +
+         "   Gold " + str.tostring(gold, format.mintick),
+         text_color=color.new(color.white, 20), text_size=size.small)
+    table.cell(panel, 0, 3, "Buffer " + str.tostring(bufferPct, "0.00") + "%",
+         text_color=color.new(color.white, 20), text_size=size.small)
+    table.cell(panel, 0, 4, aboveSilver ? "BUY/add territory" :
+         betweenLines ? "Repair territory" : "SELL/take profit territory",
+         text_color=aboveSilver ? color.green : betweenLines ? color.orange : color.red,
+         text_size=size.small)
+
+// ---------- Alerts: confirmed closes only, beyond the buffer ----------
+alertcondition(confirmedAboveSilver, "Confirmed above silver",
+     "Trade Toolkit: close confirmed above the silver 50-day line beyond the buffer.")
+alertcondition(confirmedBelowSilver, "Confirmed below silver",
+     "Trade Toolkit: close confirmed below the silver 50-day line beyond the buffer.")
+alertcondition(confirmedAboveGold, "Confirmed above gold",
+     "Trade Toolkit: close confirmed above the gold 200-day line beyond the buffer.")
+alertcondition(confirmedBelowGold, "Confirmed below gold",
+     "Trade Toolkit: close confirmed below the gold 200-day line beyond the buffer.")
+alertcondition(goldenCross, "Golden Cross confirmed",
+     "Trade Toolkit: silver crossed above gold beyond the buffer.")
+alertcondition(deathCross, "Death Cross confirmed",
+     "Trade Toolkit: silver crossed below gold beyond the buffer.")

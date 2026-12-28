@@ -1,0 +1,18 @@
+//@id alma
+//@name.en Arnaud Legoux Moving Average
+//@name.zh 阿诺德·勒古移动平均线
+//@short ALMA
+//@category moving averages
+//@aliases ALMA Arnaud Legoux gaussian 均线 高斯
+//@desc.en A moving average with bell-shaped weights whose peak can be pushed towards the newest bar.
+//@desc.zh 权重呈高斯钟形、峰值可偏向最新 K 线的均线。
+//@formula w(i) = exp(-(i - m)^2 / (2*s^2)), m = offset*(N-1), s = N/sigma; ALMA = sum(w*x)/sum(w), i = 0 the oldest
+//@source A. Legoux and D. Kouzis-Loukas, "ALMA – Arnaud Legoux Moving Average" (2009)
+//@version=6
+indicator("Arnaud Legoux Moving Average", "ALMA", overlay = true)
+len = input.int(9, "Window size", minval = 1, maxval = 1000, step = 1)
+center = input.float(0.85, "Weight offset", minval = 0, maxval = 1, step = 0.05, tooltip = "0 centres the weights on the oldest bar, 1 on the newest.")
+sigma = input.float(6.0, "Sigma", minval = 0.1, maxval = 50, step = 0.5)
+src = input.source(close, "Source")
+offset = input.int(0, "Offset", minval = -500, maxval = 500, step = 1)
+plot(ta.alma(src, len, center, sigma), "ALMA", color = #2962ff, linewidth = 2, offset = offset)

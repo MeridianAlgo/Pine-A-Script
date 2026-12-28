@@ -1,0 +1,38 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Heiken Ashi SuperTrend", overlay=true)
+
+atrLength = input.int(14, title="ATR Period", minval=1)
+factor    = input.float(1.5, title="ATR Multiplier", step=0.1)
+
+haTicker = ticker.heikinashi(syminfo.tickerid)
+[haO, haH, haL, haC] = request.security(haTicker, timeframe.period, [open, high, low, close], barmerge.gaps_off, barmerge.lookahead_off)
+
+tr  = math.max(math.max(haH - haL, math.abs(haH - haC[1])), math.abs(haL - haC[1]))
+atr = ta.rma(tr, atrLength)
+
+ha_hl2  = (haH + haL) / 2
+basic_ub = ha_hl2 + (factor * atr)
+basic_lb = ha_hl2 - (factor * atr)
+
+var float final_ub = 0.0
+var float final_lb = 0.0
+var int trend_dir  = 1
+
+final_lb := haC[1] > final_lb[1] ? math.max(basic_lb, final_lb[1]) : basic_lb
+final_ub := haC[1] < final_ub[1] ? math.min(basic_ub, final_ub[1]) : basic_ub
+
+trend_dir := haC > final_ub[1] ? 1 : haC < final_lb[1] ? -1 : nz(trend_dir[1], 1)
+
+st_line = trend_dir == 1 ? final_lb : final_ub
+
+lineColor = trend_dir == 1 ? color.green : color.red
+plot(st_line, color=lineColor, style=plot.style_stepline, linewidth=3, title="HA SuperTrend")
+
+buySignal  = ta.change(trend_dir) != 0 and trend_dir == 1
+sellSignal = ta.change(trend_dir) != 0 and trend_dir == -1
+
+plotshape(buySignal,  title="BUY",  style=shape.labelup,   location=location.belowbar, color=color.green, text="BUY",  textcolor=color.white, size=size.small)
+plotshape(sellSignal, title="SELL", style=shape.labeldown, location=location.abovebar, color=color.red,   text="SELL", textcolor=color.white, size=size.small)

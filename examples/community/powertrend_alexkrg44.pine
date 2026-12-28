@@ -1,0 +1,139 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Karageorgos1
+// Based on "Powertrend - Volume Range Filter" by wbburgin (MPL 2.0).
+//@version=6
+strategy("Powertrend Strategy", shorttitle="Powertrend", overlay=true,
+  initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=10,
+  commission_type=strategy.commission.percent, commission_value=0.05, slippage=2,
+  max_boxes_count=50)
+
+// ───────────── Inputs ─────────────
+l              = input.int(200, "Length", minval=2, group="General")
+
+useadx         = input.bool(false, "ADX Filter", inline="ADX", group="Entry Filters")
+lengthadx      = input.int(14, "", minval=1, inline="ADX", group="Entry Filters")
+usehl          = input.bool(false, "Range Supertrend", inline="HL", group="Entry Filters")
+lengthhl       = input.int(14, "", minval=1, inline="HL", group="Entry Filters")
+showhl         = input.bool(false, "Plot", inline="HL", group="Entry Filters")
+usevwma        = input.bool(false, "VWMA Filter", inline="VWMA", group="Entry Filters")
+lengthvwma     = input.int(200, "", minval=1, inline="VWMA", group="Entry Filters")
+showvwma       = input.bool(false, "Plot", inline="VWMA", group="Entry Filters")
+
+use_tp         = input.bool(true, "Take Profit", inline="TP", group="Exits")
+tp_rr          = input.float(2.0, "R:R", minval=0.5, maxval=10.0, step=0.5, inline="TP", group="Exits")
+use_sl         = input.bool(false, "Stop Loss at Low Range (fixed at entry)", group="Exits")
+
+buyselllabels  = input.bool(true, "Entry-Exit Labels", group="Display")
+show_ranges    = input.bool(true, "Show Range Boxes", group="Display")
+min_range_bars = input.int(5, "Min Bars in a Range", minval=2, group="Display")
+max_ranges     = input.int(5, "Max Range Boxes", minval=1, maxval=40, group="Display")
+
+// ───────────── Core: volume-adjusted range filter ─────────────
+// Average bar-to-bar move, double-smoothed, times a multiplier (classic range-filter width).
+smoothrng(float x, int t, float m) =>
+    avrng = ta.ema(math.abs(x - x[1]), t)
+    ta.ema(avrng, t * 2 - 1) * m
+
+// The filter may only rise while volume rises and only fall while volume falls.
+rngfilt_volumeadj(float src, float tether, float rng) =>
+    var float filt = na
+    float prev = nz(filt, src)
+    filt := tether > nz(tether[1]) ? math.max(src - rng, prev) : math.min(src + rng, prev)
+    filt
+
+// True while the filter last moved up (flat bars keep the previous direction).
+trendUp(float src) =>
+    var bool up = false
+    up := src > src[1] ? true : src < src[1] ? false : up
+    up
+
+rng   = smoothrng(close, l, 3)
+filt  = rngfilt_volumeadj(close, volume, rng)
+hband = filt + rng
+lband = filt - rng
+uprng = trendUp(filt)
+
+// The filter needs volume; without it, it can only drift down and signals are meaningless.
+cum_vol = ta.cum(nz(volume))
+if barstate.islast and cum_vol == 0
+    runtime.error("Powertrend needs volume data. This symbol has none: use one with volume (stocks, crypto, futures).")
+
+// ───────────── Filters ─────────────
+// Every ta.* call runs on every bar (Pine's `and`/`or` are lazy, so they are not put inside conditions).
+[diplus, diminus, adx] = ta.dmi(lengthadx, lengthadx)
+adx_vwma  = ta.vwma(adx, lengthadx)
+adx_ok    = not useadx or adx > adx_vwma
+
+lo_follow  = ta.lowest(lband, lengthhl)
+hi_follow  = ta.highest(hband, lengthhl)
+bars_up    = ta.barssince(ta.crossover(close, hi_follow[1]))
+bars_dn    = ta.barssince(ta.crossunder(close, lo_follow[1]))
+in_uptrend = not na(bars_up) and (na(bars_dn) or bars_up < bars_dn)
+
+vwma    = ta.vwma(filt, lengthvwma)
+vwma_ok = not usevwma or filt > vwma
+
+// ───────────── Signals ─────────────
+cross_up = ta.crossover(close, hband)
+cross_dn = ta.crossunder(close, lband)
+
+buy  = uprng and cross_up and (not usehl or in_uptrend) and adx_ok and vwma_ok
+sell = not uprng and cross_dn   // exits are never blocked by the entry filters
+
+enter = buy and strategy.position_size == 0
+leave = sell and strategy.position_size > 0
+
+// ───────────── Orders ─────────────
+var float stop_lvl = na
+
+if enter
+    stop_lvl := lband
+    strategy.entry("Long", strategy.long)
+    alert("Powertrend: LONG entry on " + syminfo.ticker + " at " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+if leave
+    strategy.close("Long", comment="Exit")
+    alert("Powertrend: EXIT long on " + syminfo.ticker + " at " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+// Take profit / stop loss are measured from the real fill price and the Low Range frozen at entry.
+if strategy.position_size > 0 and (use_tp or use_sl)
+    entry_px = strategy.position_avg_price
+    risk     = entry_px - stop_lvl
+    if risk > 0
+        strategy.exit("TP/SL", "Long",
+          limit = use_tp ? entry_px + risk * tp_rr : na,
+          stop  = use_sl ? stop_lvl : na,
+          comment_profit = "TP", comment_loss = "SL")
+
+// ───────────── Plots ─────────────
+plot(filt,  "Volume Range", color.white, 2)
+plot(hband, "High Range", display=display.data_window)
+plot(lband, "Low Range",  display=display.data_window)
+plot(showhl and in_uptrend ? lo_follow : na, "Bullish Trend Follow", color.lime, style=plot.style_linebr)
+plot(showhl and not in_uptrend ? hi_follow : na, "Bearish Trend Follow", color.yellow, style=plot.style_linebr)
+plot(showvwma ? vwma : na, "VWMA", color.orange)
+
+plotshape(buyselllabels and enter ? lband : na, "Buy Label", shape.labelup, location.absolute,
+  color.green, text="Buy", textcolor=color.white, size=size.tiny)
+plotshape(buyselllabels and leave ? hband : na, "Sell Label", shape.labeldown, location.absolute,
+  color.red, text="Sell", textcolor=color.white, size=size.tiny)
+
+// ───────────── Range boxes (consolidation zones) ─────────────
+var box[] boxes    = array.new<box>()
+var int   rb_start = na
+var float rb_hi    = na
+var float rb_lo    = na
+
+if close < hband and close > lband
+    rb_start := na(rb_start) ? bar_index : rb_start
+    rb_hi    := na(rb_hi) ? high : math.max(rb_hi, high)
+    rb_lo    := na(rb_lo) ? low : math.min(rb_lo, low)
+else
+    if show_ranges and not na(rb_start) and bar_index - rb_start >= min_range_bars
+        boxes.push(box.new(rb_start, rb_hi, bar_index, rb_lo, border_color=color.yellow,
+          bgcolor=color.new(color.yellow, 90), extend=extend.right))
+        if boxes.size() > max_ranges
+            box.delete(boxes.shift())
+    rb_start := na
+    rb_hi    := na
+    rb_lo    := na

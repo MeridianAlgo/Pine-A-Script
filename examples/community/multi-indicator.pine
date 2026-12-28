@@ -1,0 +1,288 @@
+//@version=6
+// Многофункциональный индикатор: ADX, RSI, VWAP, Ichimoku, EMAs, Bollinger
+// © 2026 Ivan Semernyakov/ivsv3wrap
+
+indicator(title="Мульти-Индикатор [Оптимизированный]", shorttitle="Мульти-Инд+", overlay=true)
+
+// ======================================================================
+// 1) СЕКЦИЯ ВХОДНЫХ ПАРАМЕТРОВ
+// ======================================================================
+
+// --- VWAP Group ---
+groupVWAP = "VWAP"
+useVWAP       = input.bool(false,  "Использовать VWAPs?", group=groupVWAP, tooltip="Показывает уровни VWAP на графике")
+tfVWAP1       = input.string("60",  "Таймфрейм VWAP #1", group=groupVWAP)
+tfVWAP2       = input.string("240", "Таймфрейм VWAP #2", group=groupVWAP)
+tfVWAP3       = input.string("D",   "Таймфрейм VWAP #3", group=groupVWAP)
+showVWAP1     = input.bool(false,   "Показывать VWAP #1", group=groupVWAP)
+showVWAP2     = input.bool(false,   "Показывать VWAP #2", group=groupVWAP)
+showVWAP3     = input.bool(false,   "Показывать VWAP #3", group=groupVWAP)
+vwapColor1 = input.color(color.green, "Цвет VWAP #1", group=groupVWAP)
+vwapColor2 = input.color(color.blue, "Цвет VWAP #2", group=groupVWAP)
+vwapColor3 = input.color(color.red, "Цвет VWAP #3", group=groupVWAP)
+
+// --- EMAs Group ---
+groupEMAs = "EMAs"
+useEMA        = input.bool(true, "Использовать EMAs?", group=groupEMAs, tooltip="Отображает на графике экспоненциальные скользящие средние")
+ema1Length    = input.int(20,   "Длина EMA 1", group=groupEMAs, minval=1)
+ema2Length    = input.int(50,   "Длина EMA 2", group=groupEMAs, minval=1)
+ema3Length    = input.int(100,  "Длина EMA 3", group=groupEMAs, minval=1)
+ema4Length    = input.int(200,  "Длина EMA 4", group=groupEMAs, minval=1)
+showEMA1      = input.bool(true, "Показывать EMA 1?", group=groupEMAs)
+showEMA2      = input.bool(true, "Показывать EMA 2?", group=groupEMAs)
+showEMA3      = input.bool(false, "Показывать EMA 3?", group=groupEMAs)
+showEMA4      = input.bool(false, "Показывать EMA 4?", group=groupEMAs)
+emaColor1 = input.color(color.yellow, "Цвет EMA 1", group=groupEMAs)
+emaColor2 = input.color(color.orange, "Цвет EMA 2", group=groupEMAs)
+emaColor3 = input.color(color.purple, "Цвет EMA 3", group=groupEMAs)
+emaColor4 = input.color(color.red, "Цвет EMA 4", group=groupEMAs)
+emaCrossFastSelect = input.string("EMA 1", "Быстрая EMA для пересечения", options=["EMA 1", "EMA 2", "EMA 3", "EMA 4"], group=groupEMAs, tooltip="Выбор быстрой EMA для определения пересечений")
+emaCrossSlowSelect = input.string("EMA 3", "Медленная EMA для пересечения", options=["EMA 1", "EMA 2", "EMA 3", "EMA 4"], group=groupEMAs, tooltip="Выбор медленной EMA для определения пересечений")
+maType = input.string("EMA", title="Тип скользящей средней", options=["EMA", "SMA", "WMA", "SMMA"], group=groupEMAs, tooltip="Тип используемой скользящей средней")
+
+// --- Ichimoku Group ---
+groupIchimoku = "Ichimoku"
+useIchimoku   = input.bool(false,  "Показывать облако Ichimoku", group=groupIchimoku, tooltip="Отображает облако Ichimoku на графике")
+tenkanLen     = input.int(9,  "Период Tenkan", group=groupIchimoku)
+kijunLen      = input.int(26, "Период Kijun",  group=groupIchimoku)
+senkouBLen    = input.int(52, "Период Senkou B", group=groupIchimoku)
+displacement  = input.int(26, "Смещение (Senkou & Chikou)", group=groupIchimoku)
+ichimokuTransp = input.int(70, "Прозрачность облака Ichimoku", minval=0, maxval=100, group=groupIchimoku)
+ichimokuBullColor = input.color(color.green, "Цвет бычьего облака", group=groupIchimoku)
+ichimokuBearColor = input.color(color.red, "Цвет медвежьего облака", group=groupIchimoku)
+
+// --- RSI+ADX+ATR+Trend Table ---
+groupTable = "RSI+ADX Таблица"
+showTable       = input.bool(true,    "Показывать таблицу RSI+ADX+ATR+Тренд (3 TF)", group=groupTable, tooltip="Отображает таблицу значений RSI, ADX, ATR и тренда для разных таймфреймов")
+tfTable1        = input.string("60",  "Таймфрейм таблицы 1", group=groupTable)
+tfTable2        = input.string("240", "Таймфрейм таблицы 2", group=groupTable)
+tfTable3        = input.string("D",   "Таймфрейм таблицы 3", group=groupTable)
+rsiPeriod       = input.int(14, "Период RSI", group=groupTable)
+adxPeriod       = input.int(14, "Период ADX", group=groupTable)
+atrLength       = input.int(14, "Период ATR", group=groupTable)
+trendEmaLength  = input.int(50, "Длина EMA для тренда", group=groupTable, minval=1)
+
+// --- Bollinger Bands ---
+groupBollinger = "Bollinger"
+useBollinger  = input.bool(true, "Показывать полосы Bollinger", group=groupBollinger, tooltip="Отображает полосы Bollinger на графике")
+bbLength      = input.int(20, "Длина BB", group=groupBollinger)
+bbMult        = input.float(2.0, "Множитель BB", group=groupBollinger)
+bbTransp      = input.int(80, "Прозрачность полос Bollinger", minval=0, maxval=100, group=groupBollinger)
+bbColor = input.color(color.blue, "Цвет Bollinger Bands", group=groupBollinger)
+
+// --- ADX Weighting Group ---
+groupADXWeighting = "Взвешивание ADX"
+adxWeightingEnabled = input.bool(false, "Включить взвешивание ADX для сигналов", group=groupADXWeighting, tooltip="Включить взвешивание ADX для фильтрации сигналов")
+adxThreshold = input.int(25, "Порог ADX", group=groupADXWeighting, tooltip="Установите уровень ADX выше которого тренд считается сильным.")
+adxWeightMultiplier = input.float(0.7, "Множитель веса ADX", minval=0.0, step=0.1, group=groupADXWeighting, tooltip="Множитель для корректировки влияния ADX на подтверждение сигнала.\n\nПримеры:\n- 1.0 : Использовать порог ADX как есть.\n- 1.5 : Сделать порог ADX более строгим (ADX порог x 1.5).\n- 0.8 : Сделать порог ADX более мягким (ADX порог x 0.8).")
+applyADXOnEMACross = input.bool(false, "Применять взвешивание ADX к пересечению EMA", group=groupADXWeighting, tooltip="Включить или отключить взвешивание ADX специально для сигналов пересечения EMA.")
+applyADXOnBBCross = input.bool(false, "Применять взвешивание ADX к пересечению BB", group=groupADXWeighting, tooltip="Включить или отключить взвешивание ADX специально для сигналов пересечения полос Bollinger.")
+
+// --- Alerts Group ---
+groupAlerts = "Оповещения"
+rsiOverBought = input.int(70, "RSI Перекупленность", group=groupAlerts, tooltip="Уровень RSI выше которого рынок считается перекупленным.")
+rsiOverSold = input.int(30, "RSI Перепроданность", group=groupAlerts, tooltip="Уровень RSI ниже которого рынок считается перепроданным.")
+useAlert_RSI = input.bool(false, "Оповещение RSI Перекупленность/Перепроданность", group=groupAlerts, tooltip="Включить оповещения RSI Перекупленность/Перепроданность.")
+useAlert_ADX = input.bool(false, "Оповещение ADX Сильный Тренд", group=groupAlerts, tooltip="Включить оповещения ADX Сильный Тренд.")
+useAlert_IchiKumo = input.bool(false, "Оповещение прорыва облака Ichimoku", group=groupAlerts, tooltip="Включить оповещения прорыва облака Ichimoku.")
+useAlert_EMACross = input.bool(true, "Оповещение пересечения быстрых/медленных EMA", group=groupAlerts, tooltip="Включить оповещения пересечения быстрых/медленных EMA.")
+useAlert_Confluence = input.bool(false, "Оповещение слияния нескольких сигналов", group=groupAlerts, tooltip="Включить оповещения слияния нескольких сигналов.\n\nБычье слияние: RSI < перепроданность + ADX > порог + Бычье пересечение EMA.\n\nМедвежье слияние: RSI > перекупленность + ADX > порог + Медвежье пересечение EMA.")
+useAlert_BB_MiddleCross = input.bool(false, "Оповещение пересечения средней линии Bollinger", group=groupAlerts, tooltip="Включить оповещения пересечения средней линии Bollinger.")
+useAlert_BB_MiddleCrossUp = input.bool(false, "Оповещение пересечения средней линии Bollinger вверх", group=groupAlerts, tooltip="Включить оповещения когда цена пересекает среднюю линию Bollinger вверх.")
+useAlert_BB_MiddleCrossDown = input.bool(false, "Оповещение пересечения средней линии Bollinger вниз", group=groupAlerts, tooltip="Включить оповещения когда цена пересекает среднюю линию Bollinger вниз.")
+
+// --- Настройки отображения алертов
+groupAlertsDisplay = "Отображение Алертов"
+showRSIAlertLabels = input.bool(true, title="Показывать лейблы RSI алертов", group=groupAlertsDisplay)
+showADXAlertLabels = input.bool(true, title="Показывать лейблы ADX алертов", group=groupAlertsDisplay)
+showEMACrossAlertLabels = input.bool(true, title="Показывать лейблы EMA Cross алертов", group=groupAlertsDisplay)
+showConfluenceAlertLabels = input.bool(true, title="Показывать лейблы Confluence алертов", group=groupAlertsDisplay)
+showBBAlertLabels = input.bool(true, title="Показывать лейблы BB алертов", group=groupAlertsDisplay)
+
+// --- Display Options ---
+groupDisplay = "Отображение"
+showLabels = input.bool(false, "Показывать метки EMA на последнем баре", group=groupDisplay)
+showIchimokuLabels = input.bool(false, "Показывать метки Ichimoku", group=groupDisplay)
+showVWAPLabels = input.bool(false, "Показывать метки VWAPs", group=groupDisplay)
+showBBMiddleCrossShapes = input.bool(false, "Показывать фигуры пересечения средней линии Bollinger", group=groupDisplay)
+showEMACrossShapes = input.bool(false, "Показывать фигуры пересечения EMA", group=groupDisplay)
+showConfluenceShapes = input.bool(false, "Показывать фигуры слияния сигналов", group=groupDisplay)
+fontSizeTable = input.string("small", "Размер шрифта таблицы", options=["tiny", "small", "normal", "large", "huge"], group = groupDisplay)
+
+// ======================================================================
+// 2) РАСЧЕТЫ И ФУНКЦИИ
+// ======================================================================
+
+// Function to calculate Moving Averages (Handles different MA types)
+movingAvg(source, length) =>
+    switch maType
+        "EMA" => ta.ema(source, length)
+        "SMA" => ta.sma(source, length)
+        "WMA" => ta.wma(source, length)
+        "SMMA" => ta.rma(source, length) // Smoothed Moving Average
+        => na
+
+// 2.1) VWAP (MTF)
+f_getVWAP(tf) => request.security(syminfo.tickerid, tf, ta.vwap, lookahead=barmerge.lookahead_on)
+
+// Calculate VWAP only if "useVWAP" is true.
+vwap1H = (useVWAP and showVWAP1) ? f_getVWAP(tfVWAP1) : na
+vwap4H = (useVWAP and showVWAP2) ? f_getVWAP(tfVWAP2) : na
+vwap1D = (useVWAP and showVWAP3) ? f_getVWAP(tfVWAP3) : na
+
+plotVWAP1H = plot(vwap1H, color=vwapColor1, linewidth=2, title="VWAP #1")
+plotVWAP4H = plot(vwap4H, color=vwapColor2, linewidth=2, title="VWAP #2")
+plotVWAP1D = plot(vwap1D, color=vwapColor3, linewidth=2, title="VWAP #3")
+
+// 2.2) EMAs
+ema1 = movingAvg(close, ema1Length)
+ema2 = movingAvg(close, ema2Length)
+ema3 = movingAvg(close, ema3Length)
+ema4 = movingAvg(close, ema4Length)
+
+// Plot only if "useEMA" and "showEMAx" are active.
+plotEMA1 = plot((useEMA and showEMA1) ? ema1 : na, color=emaColor1, linewidth=2, title="EMA 1")
+plotEMA2 = plot((useEMA and showEMA2) ? ema2 : na, color=emaColor2, linewidth=2, title="EMA 2")
+plotEMA3 = plot((useEMA and showEMA3) ? ema3 : na, color=emaColor3, linewidth=2, title="EMA 3")
+plotEMA4 = plot((useEMA and showEMA4) ? ema4 : na, color=emaColor4, linewidth=2, title="EMA 4")
+
+//  Динамический выбор EMAs для сигналов пересечения
+emaFast = emaCrossFastSelect == "EMA 1" ? ema1 : emaCrossFastSelect == "EMA 2" ? ema2 : emaCrossFastSelect == "EMA 3" ? ema3 : ema4
+emaSlow = emaCrossSlowSelect == "EMA 1" ? ema1 : emaCrossSlowSelect == "EMA 2" ? ema2 : emaCrossSlowSelect == "EMA 3" ? ema3 : ema4
+
+// 2.3) Ichimoku
+tenkan = (ta.highest(high, tenkanLen) + ta.lowest(low, tenkanLen)) / 2
+kijun = (ta.highest(high, kijunLen) + ta.lowest(low, kijunLen)) / 2
+senkouA = (tenkan + kijun) / 2
+senkouB = (ta.highest(high, senkouBLen) + ta.lowest(low, senkouBLen)) / 2
+chikou = close
+
+plotIchimokuTenkan = plot(useIchimoku ? tenkan : na, color=color.new(color.orange, 0), linewidth=1, title="Ichimoku Tenkan")
+plotIchimokuKijun = plot(useIchimoku ? kijun : na, color=color.new(color.blue, 0), linewidth=1, title="Ichimoku Kijun")
+plotIchimokuA = plot(useIchimoku ? senkouA : na, offset=displacement, color=color.green, linewidth=1, title="Senkou Span A")
+plotIchimokuB = plot(useIchimoku ? senkouB : na, offset=displacement, color=color.orange, linewidth=1, title="Senkou Span B")
+plotIchimokuChikou = plot(useIchimoku ? chikou : na, offset=-displacement, color=color.purple, linewidth=1, title="Chikou Span (lag)")
+
+transpValue = useIchimoku ? ichimokuTransp : 100
+ichimokuCloudBull = color.new(ichimokuBullColor, transpValue)
+ichimokuCloudBear = color.new(ichimokuBearColor, transpValue)
+fill(plotIchimokuA, plotIchimokuB, color=senkouA >= senkouB ? ichimokuCloudBull : ichimokuCloudBear)
+
+// 2.4) RSI, ADX, ATR & Trend multi-TF (for the table)
+f_getATRTrend(tf, atrLen, trendEmaLen) =>
+    rsi_val = request.security(syminfo.tickerid, tf, ta.rsi(close, rsiPeriod), lookahead=barmerge.lookahead_on)
+    [diPlus, diMinus, adx_val] = request.security(syminfo.tickerid, tf, ta.dmi(adxPeriod, adxPeriod), lookahead=barmerge.lookahead_on)
+    atr_val = request.security(syminfo.tickerid, tf, ta.atr(atrLen), lookahead=barmerge.lookahead_on)
+    trend_ema = request.security(syminfo.tickerid, tf, ta.ema(close, trendEmaLen), lookahead=barmerge.lookahead_on)
+    is_uptrend = close > trend_ema
+    is_downtrend = close < trend_ema
+    [rsi_val, adx_val, atr_val, is_uptrend, is_downtrend]
+
+[rsiTF1, adxTF1, atrTF1, isUpTrendTF1, isDownTrendTF1] = f_getATRTrend(tfTable1, atrLength, trendEmaLength)
+[rsiTF2, adxTF2, atrTF2, isUpTrendTF2, isDownTrendTF2] = f_getATRTrend(tfTable2, atrLength, trendEmaLength)
+[rsiTF3, adxTF3, atrTF3, isUpTrendTF3, isDownTrendTF3] = f_getATRTrend(tfTable3, atrLength, trendEmaLength)
+
+currentRSI = ta.rsi(close, rsiPeriod)
+[diPlusCurrent, diMinusCurrent, currentADX] = ta.dmi(adxPeriod, adxPeriod)
+currentATR = ta.atr(atrLength)
+currentTrendEMA = ta.ema(close, trendEmaLength)
+isCurrentUptrend = close > currentTrendEMA
+isCurrentDowntrend = close < currentTrendEMA
+
+// 2.5) Bollinger Bands
+bbBasis = ta.sma(close, bbLength)
+bbDev   = bbMult * ta.stdev(close, bbLength)
+bbUpper = bbBasis + bbDev
+bbLower = bbBasis - bbDev
+plotBBbasis = plot(useBollinger ? bbBasis : na, color=color.white, linewidth=1, title="BB Basis")
+plotBBupper = plot(useBollinger ? bbUpper : na, color=color.new(bbColor, 0), linewidth=1, title="BB Upper")
+plotBBlower = plot(useBollinger ? bbLower : na, color=color.new(bbColor, 0), linewidth=1, title="BB Lower")
+fill(plotBBupper, plotBBlower, color=color.new(bbColor, bbTransp))
+
+// Define Bollinger Bands middle cross conditions
+bbMiddleCrossUp = ta.crossover(close, bbBasis)
+bbMiddleCrossDown = ta.crossunder(close, bbBasis)
+
+// ======================================================================
+// 3) ТАБЛИЦА RSI / ADX / ATR / Trend
+// ======================================================================
+var table myTable = table.new(position.top_right, 5, 6, border_width=1, frame_color=color.gray, bgcolor=color.new(color.black, 90))
+
+tableFontSize = fontSizeTable == "tiny" ? size.tiny : fontSizeTable == "small" ? size.small : fontSizeTable == "normal" ? size.normal : fontSizeTable == "large" ? size.large : size.huge
+
+if barstate.islast and showTable
+    table.cell(myTable, 0, 0, "", text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.silver, 90), text_size=tableFontSize)
+    table.cell(myTable, 0, 1, "RSI", text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.silver, 90), text_size=tableFontSize)
+    table.cell(myTable, 0, 2, "ADX", text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.silver, 90), text_size=tableFontSize)
+    table.cell(myTable, 0, 3, "ATR", text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.silver, 90), text_size=tableFontSize)
+    table.cell(myTable, 0, 4, "Тренд", text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.silver, 90), text_size=tableFontSize)
+
+f_convert_timeframe(tf) => tf == "1" ? "1m" : tf == "3" ? "3m" : tf == "5" ? "5m" : tf == "15" ? "15m" : tf == "30" ? "30m" : tf == "60" ? "1H" : tf == "120" ? "2H" : tf == "240" ? "4H" : tf == "D" ? "1D" : tf == "W" ? "1W" : tf == "M" ? "1M" : tf
+
+if barstate.islast and showTable
+    currentTimeframe = timeframe.period
+    if tfTable1 != currentTimeframe and tfTable2 != currentTimeframe and tfTable3 != currentTimeframe
+        table.cell(myTable, 1, 0, f_convert_timeframe(currentTimeframe), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+        table.cell(myTable, 1, 1, str.tostring(currentRSI, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+        table.cell(myTable, 1, 2, str.tostring(currentADX, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+        table.cell(myTable, 1, 3, str.tostring(currentATR, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+        table.cell(myTable, 1, 4, isCurrentUptrend ? "Вверх" : isCurrentDowntrend ? "Вниз" : "Бок", text_color=color.white, text_halign=text.align_center, bgcolor=isCurrentUptrend ? color.green : isCurrentDowntrend ? color.red : color.gray, text_size=tableFontSize)
+    table.cell(myTable, 2, 0, f_convert_timeframe(tfTable1), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 2, 1, str.tostring(rsiTF1, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 2, 2, str.tostring(adxTF1, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 2, 3, str.tostring(atrTF1, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 2, 4, isUpTrendTF1 ? "Вверх" : isDownTrendTF1 ? "Вниз" : "Бок", text_color=color.white, text_halign=text.align_center, bgcolor=isUpTrendTF1 ? color.green : isDownTrendTF1 ? color.red : color.gray, text_size=tableFontSize)
+    table.cell(myTable, 3, 0, f_convert_timeframe(tfTable2), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 3, 1, str.tostring(rsiTF2, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 3, 2, str.tostring(adxTF2, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 3, 3, str.tostring(atrTF2, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 3, 4, isUpTrendTF2 ? "Вверх" : isDownTrendTF2 ? "Вниз" : "Бок", text_color=color.white, text_halign=text.align_center, bgcolor=isUpTrendTF2 ? color.green : isDownTrendTF2 ? color.red : color.gray, text_size=tableFontSize)
+    table.cell(myTable, 4, 0, f_convert_timeframe(tfTable3), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 4, 1, str.tostring(rsiTF3, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 4, 2, str.tostring(adxTF3, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 4, 3, str.tostring(atrTF3, format.mintick), text_color=color.white, text_halign=text.align_center, bgcolor=color.new(color.black, 90), text_size=tableFontSize)
+    table.cell(myTable, 4, 4, isUpTrendTF3 ? "Вверх" : isDownTrendTF3 ? "Вниз" : "Бок", text_color=color.white, text_halign=text.align_center, bgcolor=isUpTrendTF3 ? color.green : isDownTrendTF3 ? color.red : color.gray, text_size=tableFontSize)
+
+// ======================================================================
+// 5) УСЛОВИЯ ДЛЯ ОТОБРАЖЕНИЯ АЛЕРТОВ (И ЛЕЙБЛОВ)
+// ======================================================================
+
+// 5.1) EMA Crossover
+bool emaCrossUp   = ta.crossover(emaFast, emaSlow)
+bool emaCrossDown = ta.crossunder(emaFast, emaSlow)
+
+// Incorporate ADX Weighting with per-signal options
+bool emaCrossUpFiltered   = (adxWeightingEnabled and applyADXOnEMACross) ? (emaCrossUp and (currentADX > adxThreshold * adxWeightMultiplier)) : emaCrossUp
+bool emaCrossDownFiltered = (adxWeightingEnabled and applyADXOnEMACross) ? (emaCrossDown and (currentADX > adxThreshold * adxWeightMultiplier)) : emaCrossDown
+
+// 5.2) RSI Overbought/Oversold
+rsiCurrent = ta.rsi(close, rsiPeriod)
+bool rsiOverBoughtCond = rsiCurrent > rsiOverBought
+bool rsiOverSoldCond   = rsiCurrent < rsiOverSold
+
+// ======================================================================
+// 6) ОТОБРАЖЕНИЕ СИГНАЛОВ (ЛЕЙБЛЫ И ОПОВЕЩЕНИЯ)
+// ======================================================================
+
+// Функция для отображения лейблов
+plotAlertLabel(condition, txt, color, style, showLabel) =>
+    if showLabel and condition
+        label.new(x=bar_index, y=high, text=txt, color=color, style=style, textcolor=color.white, size=size.small)
+
+// 6.1) EMA Crossover Alerts and Labels
+if useAlert_EMACross
+    if emaCrossUpFiltered
+        alert("EMA Bullish Crossover")
+        plotAlertLabel(emaCrossUpFiltered, "EMA ↑", color.green, label.style_label_up, showEMACrossAlertLabels)
+    if emaCrossDownFiltered
+        alert("EMA Bearish Crossover")
+        plotAlertLabel(emaCrossDownFiltered, "EMA ↓", color.red, label.style_label_down, showEMACrossAlertLabels)
+
+// 6.2) RSI Alerts and Labels
+if useAlert_RSI
+    if rsiOverBoughtCond
+        alert("RSI Overbought")
+        plotAlertLabel(rsiOverBoughtCond, "RSI OB", color.red, label.style_label_down, showRSIAlertLabels)
+    if rsiOverSoldCond
+        alert("RSI Oversold")
+        plotAlertLabel(rsiOverSoldCond, "RSI OS", color.green, label.style_label_up, showRSIAlertLabels)

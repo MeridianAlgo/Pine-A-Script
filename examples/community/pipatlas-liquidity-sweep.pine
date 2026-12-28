@@ -1,0 +1,52 @@
+//@version=5
+//  PipAtlas Liquidity Sweep Detector — https://pipatlas.com/tools
+//  Marks the moment a bar trades beyond a reference high or low and closes back inside.
+//  Reference = the last completed Asian session's range (default) or a rolling N-bar range.
+//  That is a price event, not a prediction: plenty of sweeps keep going. Education only,
+//  never financial advice. MIT licensed.
+indicator("PipAtlas Liquidity Sweep", overlay = true, max_labels_count = 200)
+
+useAsia    = input.bool(true, "Reference = last completed Asian session range")
+asiaSess   = input.session("2000-0200", "Asian session (exchange time)")
+lookback   = input.int(20, "Rolling reference length (bars), when the Asian option is off", minval = 5)
+showLabels = input.bool(true, "Label each sweep")
+
+// --- Asian session range, built bar by bar and frozen when the session closes
+inAsia = not na(time(timeframe.period, asiaSess))
+var float sessHi = na
+var float sessLo = na
+var float asiaHi = na
+var float asiaLo = na
+if inAsia and not inAsia[1]
+    sessHi := high
+    sessLo := low
+else if inAsia
+    sessHi := math.max(sessHi, high)
+    sessLo := math.min(sessLo, low)
+if inAsia[1] and not inAsia
+    asiaHi := sessHi
+    asiaLo := sessLo
+
+// --- rolling range of the previous N bars (the current bar is excluded)
+rollHi = ta.highest(high, lookback)[1]
+rollLo = ta.lowest(low, lookback)[1]
+
+refHigh = useAsia ? asiaHi : rollHi
+refLow  = useAsia ? asiaLo : rollLo
+
+// In Asian mode, sweeps are only looked for once that session has closed.
+active = not useAsia or not inAsia
+
+// a sweep: trade through the level, close back the other side of it (judged on the closed bar)
+sweptHigh = barstate.isconfirmed and active and not na(refHigh) and high > refHigh and close < refHigh
+sweptLow  = barstate.isconfirmed and active and not na(refLow)  and low  < refLow  and close > refLow
+
+plotshape(sweptHigh and showLabels, title = "Swept reference high", style = shape.triangledown,
+     location = location.abovebar, color = color.new(color.red, 0), text = "sweep")
+plotshape(sweptLow and showLabels, title = "Swept reference low", style = shape.triangleup,
+     location = location.belowbar, color = color.new(color.teal, 0), text = "sweep")
+plot(refHigh, "Reference high", color = color.new(color.red, 60), style = plot.style_linebr)
+plot(refLow,  "Reference low",  color = color.new(color.teal, 60), style = plot.style_linebr)
+
+// what the detector cannot do: it cannot see orders, and one sweep is one observation.
+alertcondition(sweptHigh or sweptLow, title = "Liquidity sweep", message = "Liquidity sweep on {{ticker}} ({{interval}})")

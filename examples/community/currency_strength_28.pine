@@ -1,0 +1,118 @@
+//@version=6
+indicator("8 Currency Strength - 28 Pairs", shorttitle="8CS 28", overlay=false, precision=2, dynamic_requests=true)
+
+source = input.string("OANDA:", "Data source", options=["OANDA:", "FX_IDC:", "FOREXCOM:", "SAXO:"])
+calcTf = input.timeframe("240", "Calculation timeframe")
+lookback = input.int(20, "Momentum lookback", minval=1, maxval=500)
+smooth = input.int(5, "EMA smoothing", minval=1, maxval=100)
+threshold = input.float(0.50, "Gap alert threshold", minval=0.0, step=0.05)
+showTable = input.bool(true, "Show ranking table")
+
+pairReturn(string pair) =>
+    request.security(source + pair, calcTf, math.log(close / close[lookback]) * 100.0,
+      gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off, ignore_invalid_symbol=true)
+
+rUSDJPY = pairReturn("USDJPY")
+rEURUSD = pairReturn("EURUSD")
+rGBPUSD = pairReturn("GBPUSD")
+rAUDUSD = pairReturn("AUDUSD")
+rNZDUSD = pairReturn("NZDUSD")
+rUSDCAD = pairReturn("USDCAD")
+rUSDCHF = pairReturn("USDCHF")
+rEURJPY = pairReturn("EURJPY")
+rGBPJPY = pairReturn("GBPJPY")
+rAUDJPY = pairReturn("AUDJPY")
+rNZDJPY = pairReturn("NZDJPY")
+rCADJPY = pairReturn("CADJPY")
+rCHFJPY = pairReturn("CHFJPY")
+rEURGBP = pairReturn("EURGBP")
+rEURAUD = pairReturn("EURAUD")
+rEURNZD = pairReturn("EURNZD")
+rEURCAD = pairReturn("EURCAD")
+rEURCHF = pairReturn("EURCHF")
+rGBPAUD = pairReturn("GBPAUD")
+rGBPNZD = pairReturn("GBPNZD")
+rGBPCAD = pairReturn("GBPCAD")
+rGBPCHF = pairReturn("GBPCHF")
+rAUDNZD = pairReturn("AUDNZD")
+rAUDCAD = pairReturn("AUDCAD")
+rAUDCHF = pairReturn("AUDCHF")
+rNZDCAD = pairReturn("NZDCAD")
+rNZDCHF = pairReturn("NZDCHF")
+rCADCHF = pairReturn("CADCHF")
+
+average7(float a, float b, float c, float d, float e, float f, float g) =>
+    total = nz(a) + nz(b) + nz(c) + nz(d) + nz(e) + nz(f) + nz(g)
+    count = (na(a) ? 0 : 1) + (na(b) ? 0 : 1) + (na(c) ? 0 : 1) + (na(d) ? 0 : 1) + (na(e) ? 0 : 1) + (na(f) ? 0 : 1) + (na(g) ? 0 : 1)
+    count > 0 ? total / count : na
+
+usdRaw = average7(rUSDJPY, -rEURUSD, -rGBPUSD, -rAUDUSD, -rNZDUSD, rUSDCAD, rUSDCHF)
+jpyRaw = average7(-rUSDJPY, -rEURJPY, -rGBPJPY, -rAUDJPY, -rNZDJPY, -rCADJPY, -rCHFJPY)
+eurRaw = average7(rEURUSD, rEURJPY, rEURGBP, rEURAUD, rEURNZD, rEURCAD, rEURCHF)
+gbpRaw = average7(rGBPUSD, rGBPJPY, -rEURGBP, rGBPAUD, rGBPNZD, rGBPCAD, rGBPCHF)
+audRaw = average7(rAUDUSD, rAUDJPY, -rEURAUD, -rGBPAUD, rAUDNZD, rAUDCAD, rAUDCHF)
+nzdRaw = average7(rNZDUSD, rNZDJPY, -rEURNZD, -rGBPNZD, -rAUDNZD, rNZDCAD, rNZDCHF)
+cadRaw = average7(-rUSDCAD, rCADJPY, -rEURCAD, -rGBPCAD, -rAUDCAD, -rNZDCAD, rCADCHF)
+chfRaw = average7(-rUSDCHF, rCHFJPY, -rEURCHF, -rGBPCHF, -rAUDCHF, -rNZDCHF, -rCADCHF)
+
+usd = ta.ema(usdRaw, smooth)
+jpy = ta.ema(jpyRaw, smooth)
+eur = ta.ema(eurRaw, smooth)
+gbp = ta.ema(gbpRaw, smooth)
+aud = ta.ema(audRaw, smooth)
+cad = ta.ema(cadRaw, smooth)
+chf = ta.ema(chfRaw, smooth)
+nzd = ta.ema(nzdRaw, smooth)
+
+plot(usd, "USD", color=color.rgb(65, 105, 225), linewidth=2)
+plot(jpy, "JPY", color=color.rgb(255, 80, 80), linewidth=2)
+plot(eur, "EUR", color=color.rgb(255, 193, 7), linewidth=2)
+plot(gbp, "GBP", color=color.rgb(156, 39, 176), linewidth=2)
+plot(aud, "AUD", color=color.rgb(0, 188, 212), linewidth=2)
+plot(cad, "CAD", color=color.rgb(76, 175, 80), linewidth=2)
+plot(chf, "CHF", color=color.rgb(40, 40, 40), linewidth=2)
+plot(nzd, "NZD", color=color.rgb(255, 152, 0), linewidth=2)
+hline(0, "Neutral", color=color.gray, linestyle=hline.style_dotted)
+
+var names = array.from("USD", "JPY", "EUR", "GBP", "AUD", "CAD", "CHF", "NZD")
+values = array.from(usd, jpy, eur, gbp, aud, cad, chf, nzd)
+rankNames = array.copy(names)
+rankValues = array.copy(values)
+
+for i = 0 to 6
+    for j = 0 to 6 - i
+        if array.get(rankValues, j) < array.get(rankValues, j + 1)
+            oldValue = array.get(rankValues, j)
+            oldName = array.get(rankNames, j)
+            array.set(rankValues, j, array.get(rankValues, j + 1))
+            array.set(rankValues, j + 1, oldValue)
+            array.set(rankNames, j, array.get(rankNames, j + 1))
+            array.set(rankNames, j + 1, oldName)
+
+strongest = array.get(rankNames, 0)
+weakest = array.get(rankNames, 7)
+strengthGap = array.get(rankValues, 0) - array.get(rankValues, 7)
+gapExpanding = strengthGap > strengthGap[1]
+
+var ranking = table.new(position.top_right, 3, 11, border_width=1)
+if barstate.islast
+    table.clear(ranking, 0, 0, 2, 10)
+    if showTable
+        table.cell(ranking, 0, 0, "Rank", bgcolor=color.rgb(45,45,45), text_color=color.white)
+        table.cell(ranking, 1, 0, "CCY", bgcolor=color.rgb(45,45,45), text_color=color.white)
+        table.cell(ranking, 2, 0, "Score", bgcolor=color.rgb(45,45,45), text_color=color.white)
+        for i = 0 to 7
+            score = array.get(rankValues, i)
+            rowColor = score >= 0 ? color.new(color.green, 80) : color.new(color.red, 80)
+            table.cell(ranking, 0, i + 1, str.tostring(i + 1), bgcolor=rowColor)
+            table.cell(ranking, 1, i + 1, array.get(rankNames, i), bgcolor=rowColor)
+            table.cell(ranking, 2, i + 1, str.tostring(score, "#.##"), bgcolor=rowColor)
+        table.cell(ranking, 0, 9, "Pair", bgcolor=color.rgb(30,90,140), text_color=color.white)
+        table.cell(ranking, 1, 9, strongest + "/" + weakest, bgcolor=color.rgb(30,90,140), text_color=color.white)
+        table.cell(ranking, 2, 9, str.tostring(strengthGap, "#.##"), bgcolor=color.rgb(30,90,140), text_color=color.white)
+        table.cell(ranking, 0, 10, "Gap", bgcolor=color.rgb(70,70,70), text_color=color.white)
+        table.cell(ranking, 1, 10, gapExpanding ? "Expanding" : "Contracting", bgcolor=gapExpanding ? color.new(color.green,60) : color.new(color.orange,60))
+        table.cell(ranking, 2, 10, str.tostring(strengthGap, "#.##"), bgcolor=color.rgb(70,70,70), text_color=color.white)
+
+tradeCondition = barstate.isconfirmed and strengthGap >= threshold and gapExpanding
+alertcondition(tradeCondition, title="Currency strength gap expanding", message="The strongest/weakest currency gap is above the threshold and expanding. Check the ranking table.")

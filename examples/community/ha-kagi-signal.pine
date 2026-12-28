@@ -1,0 +1,95 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("HA Kagi Signal", shorttitle="HA-Kagi", overlay=true, max_labels_count=500)
+
+// ─── INPUTS ───────────────────────────────────────────────────
+kagiReversal = input.float(50,  "Kagi Reversal",  minval=0.1, step=0.1)
+tf           = input.timeframe("", "Timeframe (empty=active)")
+atrLen       = input.int(14,   "ATR Periyodu",   minval=1)
+atrMult      = input.float(0.1, "ATR Çarpanı",   minval=0.1, step=0.1)
+
+// ─── ATR ──────────────────────────────────────────────────────
+atrVal = ta.atr(atrLen)
+
+// ─── HEİKEN ASHİ VERİSİ ───────────────────────────────────────
+haTicker = ticker.heikinashi(syminfo.tickerid)
+haClose  = request.security(haTicker, timeframe.period, close, lookahead=barmerge.lookahead_off)
+
+// ─── KAGİ VERİSİ ──────────────────────────────────────────────
+secTf = tf == "" ? timeframe.period : tf
+kTick = ticker.kagi(syminfo.tickerid, kagiReversal)
+
+kc0   = request.security(kTick, secTf, close,    lookahead=barmerge.lookahead_on)
+kc1   = request.security(kTick, secTf, close[1], lookahead=barmerge.lookahead_on)
+kc2   = request.security(kTick, secTf, close[2], lookahead=barmerge.lookahead_on)
+kTime = request.security(kTick, secTf, time,     lookahead=barmerge.lookahead_on)
+
+isNewKagi = ta.change(kTime) != 0
+
+// ─── KAGİ OMUZ VE BEL TESPİTİ ────────────────────────────────
+isShoulder = isNewKagi and not na(kc2) and kc1 > kc0 and kc1 > kc2
+isWaist    = isNewKagi and not na(kc2) and kc1 < kc0 and kc1 < kc2
+
+var float lastShoulder = na
+var float lastWaist    = na
+
+if isShoulder
+    lastShoulder := kc1
+if isWaist
+    lastWaist := kc1
+
+// ─── SİNYALLER (ATR FİLTRELİ) ────────────────────────────────
+var int   lastSignal     = 0
+var float entryPrice     = na
+var float[] tradeResults = array.new_float(0)
+
+buySignal  = not na(lastShoulder) and haClose > lastShoulder and (haClose - lastShoulder) > atrVal * atrMult and lastSignal != 1
+sellSignal = not na(lastWaist)    and haClose < lastWaist    and (lastWaist - haClose)    > atrVal * atrMult and lastSignal != -1
+
+if buySignal
+    if lastSignal == -1 and not na(entryPrice)
+        pnl = entryPrice - close
+        array.push(tradeResults, pnl)
+    entryPrice := close
+    lastSignal := 1
+
+if sellSignal
+    if lastSignal == 1 and not na(entryPrice)
+        pnl = close - entryPrice
+        array.push(tradeResults, pnl)
+    entryPrice := close
+    lastSignal := -1
+
+if array.size(tradeResults) > 10
+    array.shift(tradeResults)
+
+float totalPnL = array.size(tradeResults) > 0 ? array.sum(tradeResults) : 0.0
+
+// ─── ÜÇGENLER ─────────────────────────────────────────────────
+plotshape(buySignal,  title="BUY",  style=shape.triangleup,
+     location=location.belowbar, color=color.green, size=size.small)
+plotshape(sellSignal, title="SELL", style=shape.triangledown,
+     location=location.abovebar, color=color.red,   size=size.small)
+
+// ─── KAGİ SEVİYELERİ ──────────────────────────────────────────
+plot(lastShoulder, "Shoulder", color=color.new(color.red,   40), linewidth=1, style=plot.style_stepline)
+plot(lastWaist,    "Waist",    color=color.new(color.green, 40), linewidth=1, style=plot.style_stepline)
+
+// ─── PERFORMANS PANELİ ────────────────────────────────────────
+var table perfTable = table.new(position.top_right, 2, 2,
+     bgcolor=color.new(color.black, 20), border_width=1, border_color=color.gray)
+
+if barstate.islast
+    color cellColor = totalPnL >= 0 ? color.new(color.green, 30) : color.new(color.red, 30)
+    string panelText = array.size(tradeResults) == 0 ? "Waiting..." :
+         (totalPnL >= 0 ? "+" : "") + str.tostring(math.round(totalPnL, 2))
+    table.cell(perfTable, 0, 0, "Last 10 Trades",
+         text_color=color.white, text_size=size.small)
+    table.cell(perfTable, 1, 0, panelText,
+         bgcolor=cellColor, text_color=color.white, text_size=size.small)
+    table.cell(perfTable, 0, 1, "Kagi: " + str.tostring(kagiReversal),
+         text_color=color.gray, text_size=size.tiny)
+    table.cell(perfTable, 1, 1, "TF: " + (tf == "" ? timeframe.period : tf),
+         text_color=color.gray, text_size=size.tiny)

@@ -1,0 +1,94 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Darvas Box", overlay=true, max_bars_back=500, max_boxes_count=500)
+
+// ─── INPUTS ───────────────────────────────────────────────────
+topBars   = input.int(11,  "Top Confirmation Bars",    minval=1, maxval=20)
+botBars   = input.int(11,  "Bottom Confirmation Bars", minval=1, maxval=20)
+boxColor  = input.color(color.new(color.blue,  80), "Box Color")
+bordColor = input.color(color.new(color.blue,  20), "Border Color")
+upColor   = input.color(color.new(color.green,  0), "Breakout Up Color")
+dnColor   = input.color(color.new(color.red,    0), "Breakout Down Color")
+maxBoxes  = input.int(50, "Max Boxes", minval=5, maxval=200)
+
+// ─── TOP / BOTTOM DETECTION ───────────────────────────────────
+isTop = true
+for i = 0 to topBars - 1
+    if high[i] >= high[topBars]
+        isTop := false
+        break
+
+isBot = true
+for i = 0 to botBars - 1
+    if low[i] <= low[botBars]
+        isBot := false
+        break
+
+// ─── BOX STATE ────────────────────────────────────────────────
+var float boxTop    = na
+var float boxBot    = na
+var int   boxLeft   = na
+var box   activeBox = na
+var box[] boxes     = array.new_box()
+var bool  signaled  = false
+
+if isTop and na(boxTop)
+    boxTop := high[topBars]
+    if na(boxLeft)
+        boxLeft := bar_index - topBars
+
+if isBot and na(boxBot)
+    boxBot := low[botBars]
+    if na(boxLeft)
+        boxLeft := bar_index - botBars
+
+if not na(boxTop) and not na(boxBot) and boxTop > boxBot
+    if na(activeBox)
+        activeBox := box.new(boxLeft, boxTop, bar_index, boxBot,
+             border_color=bordColor, border_width=1, bgcolor=boxColor)
+        array.push(boxes, activeBox)
+        signaled := false
+        while array.size(boxes) > maxBoxes
+            box.delete(array.shift(boxes))
+    else
+        box.set_right(activeBox, bar_index)
+
+// ─── BREAKOUT DETECTION ───────────────────────────────────────
+breakUp = not na(boxTop) and not na(boxBot) and close > boxTop
+breakDn = not na(boxTop) and not na(boxBot) and close < boxBot
+
+if breakUp or breakDn
+    if not na(activeBox)
+        box.set_right(activeBox, bar_index)
+        activeBox := na
+
+    if breakUp
+        boxBot  := boxTop
+        boxTop  := na
+    else
+        boxTop  := boxBot
+        boxBot  := na
+
+    boxLeft := bar_index
+
+// ─── SINYAL TEKRARI ENGELİ ────────────────────────────────────
+var int lastSignal = 0
+
+showUp = breakUp and lastSignal != 1
+showDn = breakDn and lastSignal != -1
+
+if showUp
+    lastSignal := 1
+if showDn
+    lastSignal := -1
+
+// ─── BREAKOUT ARROWS ──────────────────────────────────────────
+plotshape(showUp, title="Breakout Up",
+     style=shape.triangleup, location=location.belowbar,
+     color=upColor, size=size.small)
+
+plotshape(showDn, title="Breakout Down",
+     style=shape.triangledown, location=location.abovebar,
+     color=dnColor, size=size.small)

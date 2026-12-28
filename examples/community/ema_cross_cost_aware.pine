@@ -1,0 +1,93 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © ashutoshabhinavbachra0009
+
+//@version=6
+strategy("EMA Crossover vs Buy & Hold (Cost-Aware)", shorttitle = "EMA Cross CA", overlay = true,
+     initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100,
+     commission_type = strategy.commission.percent, commission_value = 0.05, slippage = 2,
+     pyramiding = 0, calc_on_every_tick = false)
+
+// ── Inputs ────────────────────────────────────────────────────────────────
+grpSig  = "Signals"
+fastLen = input.int(9,  "Fast EMA", minval = 1, group = grpSig)
+slowLen = input.int(21, "Slow EMA", minval = 2, group = grpSig)
+allowSh = input.bool(false, "Allow short trades", group = grpSig)
+
+grpRisk  = "Risk (optional)"
+useStops = input.bool(false, "Use ATR stop / target", group = grpRisk)
+atrLen   = input.int(14, "ATR length", minval = 1, group = grpRisk)
+slMult   = input.float(2.0, "Stop = ATR x", minval = 0.1, step = 0.1, group = grpRisk)
+tpMult   = input.float(4.0, "Target = ATR x", minval = 0.1, step = 0.1, group = grpRisk)
+
+grpWin   = "Test window"
+startT   = input.time(timestamp("01 Jan 2015 00:00 +0000"), "Start", group = grpWin)
+showTbl  = input.bool(true, "Show results table", group = grpWin)
+
+// ── Signals ───────────────────────────────────────────────────────────────
+fast   = ta.ema(close, fastLen)
+slow   = ta.ema(close, slowLen)
+atr    = ta.atr(atrLen)
+inWin  = time >= startT
+upX    = ta.crossover(fast, slow)
+downX  = ta.crossunder(fast, slow)
+
+if inWin and upX
+    strategy.entry("Long", strategy.long)
+if inWin and downX
+    if allowSh
+        strategy.entry("Short", strategy.short)
+    else
+        strategy.close("Long", comment = "EMA exit")
+
+if useStops and strategy.position_size > 0
+    strategy.exit("L-exit", "Long",
+         stop  = strategy.position_avg_price - atr * slMult,
+         limit = strategy.position_avg_price + atr * tpMult)
+if useStops and strategy.position_size < 0
+    strategy.exit("S-exit", "Short",
+         stop  = strategy.position_avg_price + atr * slMult,
+         limit = strategy.position_avg_price - atr * tpMult)
+
+plot(fast, "Fast EMA", color = color.new(color.teal, 0), linewidth = 2)
+plot(slow, "Slow EMA", color = color.new(color.orange, 0), linewidth = 2)
+
+// ── Buy & hold benchmark over the same window ─────────────────────────────
+var float bhStart = na
+if inWin and na(bhStart)
+    bhStart := close
+
+bhRet    = na(bhStart) ? na : (close / bhStart - 1) * 100
+stratRet = (strategy.equity / strategy.initial_capital - 1) * 100
+
+// Max drawdown of the strategy equity (in %)
+var float peak  = na
+var float maxDD = 0.0
+peak  := na(peak) ? strategy.equity : math.max(peak, strategy.equity)
+maxDD := math.max(maxDD, (peak - strategy.equity) / peak * 100)
+
+// Max drawdown of buy & hold (in %)
+var float bhPeak  = na
+var float bhMaxDD = 0.0
+if inWin
+    bhPeak  := na(bhPeak) ? close : math.max(bhPeak, close)
+    bhMaxDD := math.max(bhMaxDD, (bhPeak - close) / bhPeak * 100)
+
+// ── Results table ─────────────────────────────────────────────────────────
+var table tbl = table.new(position.top_right, 3, 5, border_width = 1)
+if showTbl and barstate.islast
+    hdr = color.new(color.gray, 20)
+    table.cell(tbl, 0, 0, "",            bgcolor = hdr, text_color = color.white)
+    table.cell(tbl, 1, 0, "Strategy",    bgcolor = hdr, text_color = color.white)
+    table.cell(tbl, 2, 0, "Buy & hold",  bgcolor = hdr, text_color = color.white)
+    table.cell(tbl, 0, 1, "Return %",    text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 1, 1, str.tostring(stratRet, "#.##"), text_color = stratRet >= bhRet ? color.lime : color.red, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 2, 1, str.tostring(bhRet, "#.##"),    text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 0, 2, "Max DD %",    text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 1, 2, str.tostring(maxDD, "#.##"),    text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 2, 2, str.tostring(bhMaxDD, "#.##"),  text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 0, 3, "Trades",      text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 1, 3, str.tostring(strategy.closedtrades), text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 2, 3, "1",           text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 0, 4, "Beats B&H?",  text_color = color.white, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 1, 4, stratRet >= bhRet ? "Yes" : "No", text_color = stratRet >= bhRet ? color.lime : color.red, bgcolor = color.new(color.black, 30))
+    table.cell(tbl, 2, 4, "",            bgcolor = color.new(color.black, 30))

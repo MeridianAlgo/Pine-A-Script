@@ -1,0 +1,342 @@
+//@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Unclehk2000
+// Pine v6 port and rework of "ICT NWOG/NDOG" by fadizeidan (MPL 2.0).
+// The concepts (New Week and New Day Opening Gaps, consequent encroachment, Event Horizon) are taught by ICT,
+// Michael J. Huddleston. Not affiliated with or endorsed by either.
+//
+// OpenGaps · NWOG / NDOG — the OpenGaps library and its indicator in one file.
+// New Week Opening Gap (NWOG): Friday's 17:00 ET close to Sunday's 18:00 ET open.
+// New Day Opening Gap (NDOG): the 17:00 ET close to the 18:00 ET reopen.
+// Each gap shows its edges, consequent encroachment (C.E., 50%) and optional quadrants, and its label says whether price
+// has reached the C.E. or filled the gap (traded back to the prior close) since it opened. Event Horizon: the midpoint of
+// the space between the nearest NWOG above and below price. Full trading day only (18:00–17:00 ET). Intraday charts.
+
+indicator("OpenGaps · NWOG / NDOG", "OpenGaps", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// ═══════════════════════════════════════════════════════════════ Inputs
+gV = "View"
+showM  = input.string("All", "Show", options = ["All", "Nearest above and below"], group = gV, tooltip = "Nearest above and below: only the closest gap above price and the closest below (a gap containing price counts as both).", display = display.none)
+lblI   = input.bool(true, "Labels", group = gV, inline = "l1", display = display.none)
+lblSzI = input.string("Small", "", options = ["Tiny", "Small", "Normal"], group = gV, inline = "l1", display = display.none)
+
+gW = "New Week Opening Gap · Fri 17:00 → Sun 18:00 ET"
+wOn  = input.bool(true, "NWOG", group = gW, inline = "w1", display = display.none)
+wCol = input.color(#ab47bc, "", group = gW, inline = "w1", display = display.none)
+wN   = input.int(5, "Keep last", minval = 1, maxval = 50, group = gW, inline = "w1", tooltip = "ICT keeps the five most recent NWOGs on the chart, about a month's worth.", display = display.none)
+wEH  = input.bool(true, "Event Horizon", group = gW, inline = "w2", tooltip = "The midpoint of the space between the nearest NWOG above price and the nearest NWOG below it (the upper gap's low to the lower gap's high). Hidden while price sits inside a gap.", display = display.none)
+wEHc = input.color(color.new(#ab47bc, 20), "", group = gW, inline = "w2", display = display.none)
+
+gD = "New Day Opening Gap · 17:00 → 18:00 ET"
+dOn  = input.bool(true, "NDOG", group = gD, inline = "d1", display = display.none)
+dCol = input.color(#2962ff, "", group = gD, inline = "d1", display = display.none)
+dN   = input.int(5, "Keep last", minval = 1, maxval = 50, group = gD, inline = "d1", display = display.none)
+dMin = input.int(1, "Ignore gaps smaller than (ticks)", minval = 0, group = gD, tooltip = "1 skips days that reopened exactly at the prior close. On Sundays the NWOG takes the NDOG's place.", display = display.none)
+
+gS = "Style"
+edgeI  = input.string("Solid", "Edges", options = ["Solid", "Dashed", "Dotted"], group = gS, inline = "s1", display = display.none)
+widthI = input.int(1, "", options = [1, 2, 3, 4], group = gS, inline = "s1", display = display.none)
+ceI    = input.string("Dotted", "C.E.", options = ["Solid", "Dashed", "Dotted"], group = gS, display = display.none)
+quadI  = input.bool(false, "Quadrants (25% / 75%)", group = gS, display = display.none)
+shadeI = input.bool(true, "Shade gaps", group = gS, display = display.none)
+
+// ═══════════════════════════════════════════════════════════════ Gap engine (same as the OpenGaps library)
+// @type Drawing style for one gap set.
+// @field col      Colour of the newest gap. Older gaps fade, filled ones fade further.
+// @field width    Edge line width.
+// @field edge     Edge line style (line.style_*).
+// @field ceStyle  C.E. line style (line.style_*).
+// @field quads    Draw the 25% and 75% quadrant lines.
+// @field shaded   Shade the gap between its edges.
+// @field labels   Label each gap on the right with its HH:mm MM/dd open stamp.
+// @field lblSize  Label size (size.*).
+// @field extBars  How many bars the drawings extend past the last bar.
+type Style
+    color  col     = #ab47bc
+    int    width   = 1
+    string edge    = line.style_solid
+    string ceStyle = line.style_dotted
+    bool   quads   = false
+    bool   shaded  = true
+    bool   labels  = true
+    string lblSize = size.small
+    int    extBars = 10
+
+// @type One opening gap.
+// @field kind      "NWOG" or "NDOG".
+// @field prevClose Close of the last bar before the halt.
+// @field openPx    Open of the first bar after the halt.
+// @field top       Upper edge.
+// @field bottom    Lower edge.
+// @field ce        Consequent encroachment (midpoint).
+// @field t0        Time of the opening bar.
+// @field up        True when price opened above the prior close.
+// @field ceTime    Time price first reached the C.E. (0 = not yet).
+// @field fillTime  Time price first traded back to the prior close (0 = not yet).
+type Gap
+    string   kind
+    float    prevClose
+    float    openPx
+    float    top
+    float    bottom
+    float    ce
+    int      t0
+    bool     up
+    int      ceTime   = 0
+    int      fillTime = 0
+    line     lTop
+    line     lBot
+    line     lCe
+    line     lQ1
+    line     lQ3
+    linefill shade
+    label    lbl
+
+// @type The most recent gaps of one kind, newest first.
+// @field kind     "NWOG" or "NDOG".
+// @field maxCount How many gaps to keep.
+// @field minSize  Smallest gap kept, in price units.
+// @field gaps     The gaps, newest first.
+// @field style    Drawing style.
+// @field ehLine   Event Horizon line.
+// @field ehLbl    Event Horizon label.
+type GapSet
+    string     kind
+    int        maxCount
+    float      minSize
+    array<Gap> gaps
+    Style      style
+    line       ehLine
+    label      ehLbl
+
+fade(color c, float add) => color.new(c, math.min(100.0, color.t(c) + add))
+px(float v) => str.tostring(v, format.mintick)
+stampOf(int t) => str.format_time(t, "HH:mm MM/dd", "America/New_York")
+
+// @function Creates an empty gap set.
+// @param kind     "NWOG" or "NDOG" (used in labels).
+// @param maxCount How many of the most recent gaps to keep.
+// @param style    Drawing style.
+// @param minSize  Smallest gap kept, in price units. 0 keeps every gap, including zero-size ones.
+// @returns        A new GapSet.
+newSet(string kind, int maxCount, Style style, float minSize = 0.0) =>
+    GapSet.new(kind, maxCount, minSize, array.new<Gap>(), style, na, na)
+
+// @function Minutes of trading halt between the previous bar's close and this bar's open (0 when bars are contiguous).
+// @returns Halt length in minutes.
+haltMinutes() =>
+    bar_index > 0 ? math.max(0.0, (time - time[1] - timeframe.in_seconds() * 1000) / 60000.0) : 0.0
+
+// @function True on the first bar after the weekend halt: a halt of 36 hours or more (Friday 17:00 → Sunday 18:00 ET is
+//   49 hours; mid-week holiday closures are under 30). Holiday Fridays and Monday reopens are handled by the halt length,
+//   not the calendar.
+// @returns True on the week's opening bar (intraday charts only).
+newWeek() =>
+    timeframe.isintraday and haltMinutes() >= 36 * 60
+
+// @function True on the first bar of a new trading day (the 18:00 ET reopen on CME index futures), including an 18:00
+//   reopen after a holiday early close that stays on the same trading date. Mid-session halts (limit locks, outages) do
+//   not count. On the week's opening bar this is also true: pass `newDay() and not newWeek()` to a day set when a week
+//   set is running.
+// @returns True on the day's opening bar (intraday charts only).
+newDay() =>
+    timeframe.isintraday and bar_index > 0 and (time_tradingday != time_tradingday[1] or (haltMinutes() >= 55 and hour(time, "America/New_York") == 18))
+
+// @function Deletes a gap's drawings.
+// @param this The gap.
+// @returns    The gap.
+method erase(Gap this) =>
+    line.delete(this.lTop)
+    line.delete(this.lBot)
+    line.delete(this.lCe)
+    line.delete(this.lQ1)
+    line.delete(this.lQ3)
+    linefill.delete(this.shade)
+    label.delete(this.lbl)
+    this.lTop  := na
+    this.lBot  := na
+    this.lCe   := na
+    this.lQ1   := na
+    this.lQ3   := na
+    this.shade := na
+    this.lbl   := na
+    this
+
+// @function Adds a gap when `isNew` is true (prior bar's close to this bar's open) and drops the oldest beyond
+//   maxCount. On every bar it records when price first reaches each gap's C.E. and when it fills the gap.
+// @param this  The set.
+// @param isNew True on the bar that opens the new week / day (see newWeek() and newDay()).
+// @returns     The set.
+method update(GapSet this, bool isNew) =>
+    if isNew
+        float c = close[1]
+        float o = open
+        if not na(c) and math.abs(o - c) >= this.minSize
+            Gap g = Gap.new(this.kind, c, o, math.max(o, c), math.min(o, c), (o + c) / 2.0, time, o > c)
+            this.gaps.unshift(g)
+            if this.gaps.size() > this.maxCount
+                Gap old = this.gaps.pop()
+                old.erase()
+    for g in this.gaps
+        if g.ceTime == 0 and low <= g.ce and high >= g.ce
+            g.ceTime := time
+        if g.fillTime == 0 and (g.up ? low <= g.prevClose : high >= g.prevClose)
+            g.fillTime := time
+    this
+
+// @function Nearest gap whose upper edge is above `price` (a gap that contains price counts).
+// @param this  The set.
+// @param price Reference price.
+// @returns     The gap, or na.
+method above(GapSet this, float price) =>
+    Gap   best = na
+    float d    = na
+    for g in this.gaps
+        if g.top > price
+            float x = g.top - price
+            if na(d) or x < d
+                d    := x
+                best := g
+    best
+
+// @function Nearest gap whose lower edge is below `price` (a gap that contains price counts).
+// @param this  The set.
+// @param price Reference price.
+// @returns     The gap, or na.
+method below(GapSet this, float price) =>
+    Gap   best = na
+    float d    = na
+    for g in this.gaps
+        if g.bottom < price
+            float x = price - g.bottom
+            if na(d) or x < d
+                d    := x
+                best := g
+    best
+
+// @function ICT's Event Horizon: the midpoint of the space between the nearest gap above price and the nearest gap
+//   below it (the upper gap's low to the lower gap's high). na when price sits inside a gap or one side has no gap.
+// @param this  The set.
+// @param price Reference price.
+// @returns     [level, start time] where start time is the later of the two gaps' opening times.
+method eventHorizon(GapSet this, float price) =>
+    Gap   a  = this.above(price)
+    Gap   b  = this.below(price)
+    float lv = na
+    int   t  = na
+    if not na(a) and not na(b)
+        if a.bottom > b.top
+            lv := (a.bottom + b.top) / 2.0
+            t  := math.max(a.t0, b.t0)
+    [lv, t]
+
+// @function Draws or refreshes the set's gaps. Call on the last bar.
+// @param this        The set.
+// @param nearestOnly Draw only the nearest gap above and below price; the rest are erased.
+// @returns           The set.
+method draw(GapSet this, bool nearestOnly = false) =>
+    Style s  = this.style
+    int   x2 = time + s.extBars * timeframe.in_seconds() * 1000
+    Gap   a  = na
+    Gap   b  = na
+    if nearestOnly
+        a := this.above(close)
+        b := this.below(close)
+    int ta0 = na(a) ? -1 : a.t0
+    int tb0 = na(b) ? -1 : b.t0
+    for [i, g] in this.gaps
+        if not nearestOnly or g.t0 == ta0 or g.t0 == tb0
+            color lc = i == 0 ? s.col : fade(s.col, g.fillTime > 0 ? 60.0 : 35.0)
+            color fc = fade(s.col, i == 0 ? 88.0 : 94.0)
+            float q1 = g.bottom + 0.25 * (g.top - g.bottom)
+            float q3 = g.bottom + 0.75 * (g.top - g.bottom)
+            if na(g.lTop)
+                g.lTop := line.new(g.t0, g.top, x2, g.top, xloc = xloc.bar_time, color = lc, width = s.width, style = s.edge)
+                g.lBot := line.new(g.t0, g.bottom, x2, g.bottom, xloc = xloc.bar_time, color = lc, width = s.width, style = s.edge)
+                g.lCe  := line.new(g.t0, g.ce, x2, g.ce, xloc = xloc.bar_time, color = lc, width = 1, style = s.ceStyle)
+                if s.quads
+                    g.lQ1 := line.new(g.t0, q1, x2, q1, xloc = xloc.bar_time, color = fade(lc, 40.0), width = 1, style = line.style_dotted)
+                    g.lQ3 := line.new(g.t0, q3, x2, q3, xloc = xloc.bar_time, color = fade(lc, 40.0), width = 1, style = line.style_dotted)
+                if s.shaded
+                    g.shade := linefill.new(g.lTop, g.lBot, fc)
+            else
+                g.lTop.set_x2(x2)
+                g.lBot.set_x2(x2)
+                g.lCe.set_x2(x2)
+                g.lTop.set_color(lc)
+                g.lBot.set_color(lc)
+                g.lCe.set_color(lc)
+                if not na(g.lQ1)
+                    g.lQ1.set_x2(x2)
+                    g.lQ3.set_x2(x2)
+                if not na(g.shade)
+                    g.shade.set_color(fc)
+            if s.labels
+                string st  = g.fillTime > 0 ? " · filled" : g.ceTime > 0 ? " · C.E. hit" : ""
+                string tx  = this.kind + " " + stampOf(g.t0) + st
+                string tip = this.kind + " · opened " + stampOf(g.t0) + " ET\nprior close " + px(g.prevClose) + " → open " + px(g.openPx) + " (" + (g.up ? "+" : "−") + px(g.top - g.bottom) + ")\nC.E. " + px(g.ce) + (g.ceTime > 0 ? " · reached " + stampOf(g.ceTime) : " · not reached yet") + "\n" + (g.fillTime > 0 ? "filled " + stampOf(g.fillTime) : "not filled yet")
+                if na(g.lbl)
+                    g.lbl := label.new(x2, g.ce, tx, xloc = xloc.bar_time, color = #00000000, style = label.style_label_left, textcolor = lc, size = s.lblSize, tooltip = tip)
+                else
+                    g.lbl.set_x(x2)
+                    g.lbl.set_text(tx)
+                    g.lbl.set_textcolor(lc)
+                    g.lbl.set_tooltip(tip)
+            else if not na(g.lbl)
+                label.delete(g.lbl)
+                g.lbl := na
+        else
+            g.erase()
+    this
+
+// @function Draws ICT's Event Horizon for this set (see eventHorizon()), or removes it. Call on the last bar.
+// @param this  The set.
+// @param show  Draw it (false removes it).
+// @param col   Line and label colour.
+// @param style Line style (line.style_*).
+// @param width Line width.
+// @returns     The set.
+method drawEH(GapSet this, bool show, color col, string style = line.style_dashed, int width = 1) =>
+    [lv, t] = this.eventHorizon(close)
+    int x2 = time + this.style.extBars * timeframe.in_seconds() * 1000
+    if show and not na(lv)
+        string tip = this.kind + " event horizon " + px(lv) + ": midpoint between the nearest " + this.kind + " above and below price"
+        if na(this.ehLine)
+            this.ehLine := line.new(t, lv, x2, lv, xloc = xloc.bar_time, color = col, width = width, style = style)
+            this.ehLbl  := label.new(x2, lv, this.kind + " event horizon", xloc = xloc.bar_time, color = #00000000, style = label.style_label_left, textcolor = col, size = this.style.lblSize, tooltip = tip)
+        else
+            this.ehLine.set_xy1(t, lv)
+            this.ehLine.set_xy2(x2, lv)
+            this.ehLine.set_color(col)
+            this.ehLbl.set_xy(x2, lv)
+            this.ehLbl.set_tooltip(tip)
+    else
+        line.delete(this.ehLine)
+        label.delete(this.ehLbl)
+        this.ehLine := na
+        this.ehLbl  := na
+    this
+
+// ═══════════════════════════════════════════════════════════════ Gap sets
+styleOf(string s) => s == "Dashed" ? line.style_dashed : s == "Dotted" ? line.style_dotted : line.style_solid
+lblSz = lblSzI == "Tiny" ? size.tiny : lblSzI == "Small" ? size.small : size.normal
+
+var Style  sW   = Style.new(col = wCol, width = widthI, edge = styleOf(edgeI), ceStyle = styleOf(ceI), quads = quadI, shaded = shadeI, labels = lblI, lblSize = lblSz, extBars = 20)
+var Style  sD   = Style.new(col = dCol, width = widthI, edge = styleOf(edgeI), ceStyle = styleOf(ceI), quads = quadI, shaded = shadeI, labels = lblI, lblSize = lblSz, extBars = 8)
+var GapSet nwog = newSet("NWOG", wN, sW)
+var GapSet ndog = newSet("NDOG", dN, sD, dMin * syminfo.mintick)
+
+bool isWk = newWeek()
+bool isDy = newDay()
+if wOn
+    nwog.update(isWk)
+if dOn
+    ndog.update(isDy and not (isWk and wOn))
+
+if barstate.islast
+    bool near = showM == "Nearest above and below"
+    if wOn
+        nwog.draw(near)
+        nwog.drawEH(wEH, wEHc)
+    if dOn
+        ndog.draw(near)

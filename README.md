@@ -43,6 +43,8 @@ npm run local              # then open http://localhost:3210
 
 Paste a script, name it and press **Save to examples**, or add several `.pine` files at once. Each is saved to `examples/` and converted into `converted/`. `npm test` runs every example, so fix or remove one that fails to convert before committing it.
 
+`examples/community/` holds several hundred openly licensed scripts from other authors (see its `SOURCES.md`). They are conversion tests: `npm test` runs them, but their JavaScript is not committed.
+
 ## Running Converted Output
 
 ```javascript

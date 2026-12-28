@@ -1,0 +1,100 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Fibonacci Extension Breakout Pro", shorttitle="Fib Ext Pro", overlay=true, max_bars_back=500, max_boxes_count=500, max_labels_count=500)
+
+// ─── INPUTS ───────────────────────────────────────────────────
+tf        = input.timeframe("D", "Timeframe")
+geriGit   = input.int(10, "Box History",  minval=1, maxval=50)
+bordColor = input.color(color.new(color.gray, 20), "Border Color")
+
+// ─── DATA ─────────────────────────────────────────────────────
+dHigh  = request.security(syminfo.tickerid, tf, high[0],  lookahead=barmerge.lookahead_on)
+dLow   = request.security(syminfo.tickerid, tf, low[0],   lookahead=barmerge.lookahead_on)
+dClose = request.security(syminfo.tickerid, tf, close[0], lookahead=barmerge.lookahead_on)
+dHigh2 = request.security(syminfo.tickerid, tf, high[1],  lookahead=barmerge.lookahead_on)
+dLow2  = request.security(syminfo.tickerid, tf, low[1],   lookahead=barmerge.lookahead_on)
+dTime  = request.security(syminfo.tickerid, tf, time[0],  lookahead=barmerge.lookahead_on)
+
+isNewDay = ta.change(dTime) != 0
+
+// ─── BREAKOUT DETECTION ───────────────────────────────────────
+// Bullish: current close > previous high
+// Bearish: current close < previous low
+bullish = dClose > dHigh2
+bearish = dClose < dLow2
+
+// ─── FIBONACCI EXTENSION LEVELS ───────────────────────────────
+// Bullish breakout: 0=Low, 1=High, extensions above and below
+// Bearish breakout: 0=High, 1=Low, extensions below and above
+f_levels(h, l, up) =>
+    r      = h - l
+    s0     = up ? l              : h
+    s1     = up ? h              : l
+    s1272  = up ? h + r * 0.272  : l - r * 0.272
+    s1786  = up ? h + r * 0.786  : l - r * 0.786
+    s2272  = up ? h + r * 1.272  : l - r * 1.272
+    sn786  = up ? l - r * 0.786  : h + r * 0.786
+    sn1272 = up ? l - r * 1.272  : h + r * 1.272
+    [sn1272, sn786, s0, s1, s1272, s1786, s2272]
+
+// ─── ARRAYS ───────────────────────────────────────────────────
+var box[] f6 = array.new_box()  // s1786  - s2272
+var box[] f5 = array.new_box()  // s1272  - s1786
+var box[] f4 = array.new_box()  // s1     - s1272
+var box[] f3 = array.new_box()  // s0     - s1
+var box[] f2 = array.new_box()  // sn786  - s0
+var box[] f1 = array.new_box()  // sn1272 - sn786
+
+f_clean(arr, maks) =>
+    while array.size(arr) > maks
+        box.delete(array.shift(arr))
+
+f_close(arr, idx) =>
+    if array.size(arr) >= 2
+        box.set_right(array.get(arr, array.size(arr) - 2), idx)
+
+f_update(arr, top, bot, idx) =>
+    if array.size(arr) > 0
+        b = array.get(arr, array.size(arr) - 1)
+        box.set_top(b,    math.max(top, bot))
+        box.set_bottom(b, math.min(top, bot))
+        box.set_right(b,  idx + 1)
+
+// ─── NEW PERIOD — ONLY ON BREAKOUT ───────────────────────────
+if isNewDay and (bullish or bearish)
+    sol = bar_index
+    bH  = dHigh
+    bL  = dLow
+
+    if not na(bH) and not na(bL) and bH > bL
+        [sn1272, sn786, s0, s1, s1272, s1786, s2272] = f_levels(bH, bL, bullish)
+
+        array.push(f6, box.new(sol, math.max(s2272,s1786),  sol+1, math.min(s2272,s1786),  border_color=bordColor, border_width=1, bgcolor=color.new(color.purple, 75)))
+        array.push(f5, box.new(sol, math.max(s1786,s1272),  sol+1, math.min(s1786,s1272),  border_color=bordColor, border_width=1, bgcolor=color.new(color.red,    75)))
+        array.push(f4, box.new(sol, math.max(s1272,s1),     sol+1, math.min(s1272,s1),     border_color=bordColor, border_width=1, bgcolor=color.new(color.orange, 75)))
+        array.push(f3, box.new(sol, math.max(s1,s0),        sol+1, math.min(s1,s0),        border_color=bordColor, border_width=1, bgcolor=color.new(color.green,  75)))
+        array.push(f2, box.new(sol, math.max(s0,sn786),     sol+1, math.min(s0,sn786),     border_color=bordColor, border_width=1, bgcolor=color.new(color.blue,   75)))
+        array.push(f1, box.new(sol, math.max(sn786,sn1272), sol+1, math.min(sn786,sn1272), border_color=bordColor, border_width=1, bgcolor=color.new(color.purple, 85)))
+
+        f_close(f6, bar_index), f_close(f5, bar_index), f_close(f4, bar_index)
+        f_close(f3, bar_index), f_close(f2, bar_index), f_close(f1, bar_index)
+
+        f_clean(f6, geriGit), f_clean(f5, geriGit), f_clean(f4, geriGit)
+        f_clean(f3, geriGit), f_clean(f2, geriGit), f_clean(f1, geriGit)
+
+// ─── UPDATE ACTIVE BOX ────────────────────────────────────────
+if array.size(f3) > 0
+    aH = dHigh
+    aL = dLow
+
+    if not na(aH) and not na(aL) and aH > aL
+        [sn1272, sn786, s0, s1, s1272, s1786, s2272] = f_levels(aH, aL, bullish)
+
+        f_update(f6, math.max(s2272,s1786),  math.min(s2272,s1786),  bar_index)
+        f_update(f5, math.max(s1786,s1272),  math.min(s1786,s1272),  bar_index)
+        f_update(f4, math.max(s1272,s1),     math.min(s1272,s1),     bar_index)
+        f_update(f3, math.max(s1,s0),        math.min(s1,s0),        bar_index)
+        f_update(f2, math.max(s0,sn786),     math.min(s0,sn786),     bar_index)
+        f_update(f1, math.max(sn786,sn1272), math.min(sn786,sn1272), bar_index)

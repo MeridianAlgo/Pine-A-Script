@@ -1,0 +1,368 @@
+// =============================================================================
+// APEX GOLD PRO — Strategy Tester Counterpart [Pine Script v6]
+// =============================================================================
+// Repository : https://github.com/ayminem/apex-gold-pine
+// License    : MIT
+//
+// Exact 1:1 Strategy Tester counterpart of pine/apex_gold_indicator.pine.
+// Uses explicit leg quantities (`qty = qtyTp1`, `qty = qtyTp2`) for 100%
+// deterministic 3-tier scaling, non-repainting Dual-EMA HTF bias, and
+// realistic Gold CFD fee defaults (0.005% per side + 1 tick slippage).
+//
+// Disclaimer: Educational & quantitative backtesting software, not financial
+// advice. Past backtest performance does not guarantee future results.
+// =============================================================================
+
+//@version=6
+strategy(title = "Apex Gold Pro — Strategy [v6]", shorttitle = "ApexGold Strat", overlay = true, initial_capital = 10000, default_qty_type = strategy.fixed, default_qty_value = 1, currency = currency.USD, commission_type = strategy.commission.percent, commission_value = 0.005, slippage = 1, pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false, margin_long = 20, margin_short = 20, max_labels_count = 500)
+
+// 1. INPUTS
+grp1 = "1. Direction & Timeframe"
+string tradeDir     = input.string("Long & Short", "Trade Direction", options = ["Long & Short", "Long Only", "Short Only"], group = grp1)
+string sigTfMode    = input.string("Auto (Min 5m)", "Signal Timeframe Floor", options = ["Auto (Min 5m)", "Auto (Min 15m)", "Chart Timeframe"], group = grp1)
+bool   useHtfBias   = input.bool(true, "Use Dual-EMA Higher-Timeframe Filter (EMA20 & EMA50)", group = grp1)
+bool   useAutoHtf   = input.bool(true, "Auto HTF (5m/15m->1H, 1H->4H, 4H->1D)", group = grp1)
+string customHtf    = input.timeframe("60", "Custom HTF", group = grp1)
+
+grp2 = "2. Momentum Triggers & Confluence"
+int    donchLen     = input.int(20,     "Donchian Breakout Lookback", minval = 10, maxval = 60, group = grp2)
+bool   useKcBreak   = input.bool(true,  "Enable Keltner Channel Expansion Trigger", group = grp2)
+float  kcMult       = input.float(2.0,  "Keltner Expansion Multiplier", minval = 1.2, maxval = 3.0, step = 0.1, group = grp2)
+float  stMult       = input.float(3.0,  "SuperTrend Multiplier", minval = 1.5, maxval = 5.0, step = 0.1, group = grp2)
+int    atrLen       = input.int(14,     "ATR & ADX Length", minval = 7, maxval = 30, group = grp2)
+float  adxMin       = input.float(18.0, "Min ADX", minval = 10.0, maxval = 40.0, step = 1.0, group = grp2)
+bool   useEma200    = input.bool(true,  "Require EMA 200 Alignment", group = grp2)
+bool   useSlope     = input.bool(true,  "Require EMA 50 Slope Alignment", group = grp2)
+int    slopeLen     = input.int(6,      "EMA 50 Slope Lookback", minval = 2, maxval = 20, group = grp2)
+bool   useVwap      = input.bool(true,  "Require Anchored VWAP Alignment", group = grp2)
+
+grp3 = "3. Volatility Band & Session Filter"
+float  minVolRatio  = input.float(1.00, "Min ATR / SMA50 (Skip Dead Chop)", minval = 0.5, maxval = 1.5, step = 0.05, group = grp3)
+float  maxVolRatio  = input.float(1.80, "Max ATR / SMA50 (Skip News Spikes)", minval = 1.2, maxval = 5.0, step = 0.05, group = grp3)
+bool   autoSwingVol = input.bool(true,  "Auto-Relax Vol Band on 1H+ Charts", group = grp3)
+float  maxExtAtr    = input.float(3.0,  "Max Extension From EMA 21 (ATR)", minval = 1.5, maxval = 6.0, step = 0.1, group = grp3)
+float  minClosePos  = input.float(0.52, "Min Candle Close Strength", minval = 0.40, maxval = 0.85, step = 0.02, group = grp3)
+float  rsiBullCap   = input.float(78.0, "Max RSI(14) for Longs", minval = 65.0, maxval = 90.0, step = 1.0, group = grp3)
+bool   useSession   = input.bool(true,  "Restrict Intraday (<1H) to London + NY Session", group = grp3)
+string sessWindow   = input.session("0700-1900", "Active Session Window", group = grp3)
+string sessTz       = input.string("UTC", "Session Timezone", options = ["UTC", "America/New_York", "Europe/London"], group = grp3)
+
+grp4 = "4. Exit Ladder, Profit-Lock Trail & Risk"
+string exitMode     = input.string("3-Tier Ladder + Profit-Lock", "Exit Management Mode", options = ["3-Tier Ladder + Profit-Lock", "2-Tier (TP1 + Runner)", "Single Target + Trail (Raw Edge)"], group = grp4)
+float  slAtrMult    = input.float(2.4,   "Initial Stop Loss (ATR)", minval = 1.0, maxval = 5.0, step = 0.1, group = grp4)
+float  minStopPct   = input.float(0.05,  "Min Stop Distance (%)", minval = 0.02, maxval = 1.0, step = 0.01, group = grp4)
+float  tp1Pct       = input.float(40.0,  "TP1 Scale-Out (%)", minval = 10.0, maxval = 70.0, step = 5.0, group = grp4)
+float  tp1R         = input.float(0.85,  "TP1 Target (R)", minval = 0.5, maxval = 2.0, step = 0.05, group = grp4)
+float  tp2Pct       = input.float(30.0,  "TP2 Scale-Out (% — 3-Tier Mode)", minval = 10.0, maxval = 50.0, step = 5.0, group = grp4)
+float  tp2R         = input.float(2.00,  "TP2 Target (R) & Profit-Lock Trigger", minval = 1.2, maxval = 4.0, step = 0.1, group = grp4)
+float  tp3R         = input.float(5.20,  "Final Runner Target (R)", minval = 2.0, maxval = 10.0, step = 0.1, group = grp4)
+float  beBufferR    = input.float(0.10,  "Breakeven Buffer After TP1 (+R)", minval = 0.0, maxval = 0.4, step = 0.02, group = grp4)
+float  trail1Atr    = input.float(2.6,   "Stage 1 Runner ATR Trail", minval = 0.0, maxval = 5.0, step = 0.1, group = grp4)
+float  trail2Atr    = input.float(1.5,   "Stage 2 Profit-Lock ATR Trail (After TP2)", minval = 0.0, maxval = 4.0, step = 0.1, group = grp4)
+float  riskPct      = input.float(1.0,   "Risk Per Trade (% of Equity)", minval = 0.1, maxval = 3.0, step = 0.1, group = grp4)
+float  maxPosPct    = input.float(300.0, "Max Notional Exposure (%)", minval = 50.0, maxval = 500.0, step = 25.0, group = grp4)
+bool   wholeUnits   = input.bool(false,  "Round Position to Whole Units/Shares", group = grp4)
+bool   useDayGuard  = input.bool(true,   "Enable Daily Cap & Loss Circuit Breaker", group = grp4)
+int    maxTradesD   = input.int(5,       "Max Trades Per Day", minval = 1, maxval = 15, group = grp4)
+float  maxDayLoss   = input.float(3.0,   "Daily Loss Circuit Breaker (%)", minval = 0.5, maxval = 10.0, step = 0.5, group = grp4)
+int    coolBars     = input.int(3,       "Cooldown Signal Bars After Loss", minval = 0, maxval = 20, group = grp4)
+bool   showOverlay  = input.bool(true,   "Plot EMAs, VWAP, SuperTrend & Trade Zones", group = grp4)
+
+bool use3Tier  = exitMode == "3-Tier Ladder + Profit-Lock"
+bool use2Tier  = exitMode == "2-Tier (TP1 + Runner)"
+bool useAnyTp1 = use3Tier or use2Tier
+
+// 2. TIMEFRAME RESOLUTION
+int    chartSec    = timeframe.in_seconds()
+string sigTf       = sigTfMode == "Auto (Min 15m)" and chartSec < 900 ? "15" : sigTfMode == "Auto (Min 5m)" and chartSec < 300 ? "5" : timeframe.period
+bool   usingMtfSig = sigTf != timeframe.period
+int    sigSec      = timeframe.in_seconds(sigTf)
+string autoHtf     = sigSec <= 900 ? "60" : sigSec <= 3600 ? "240" : sigSec <= 14400 ? "D" : "W"
+string htfUsed     = useAutoHtf ? autoHtf : customHtf
+bool   chgDay      = timeframe.change("D")
+bool   newSigBar   = timeframe.change(sigTf)
+
+// 3. CORE ENGINE
+f_coreEngine() =>
+    float e20     = ta.ema(close, 20)
+    float e21     = ta.ema(close, 21)
+    float e50     = ta.ema(close, 50)
+    float e200    = ta.ema(close, 200)
+    float atr     = ta.atr(atrLen)
+    float atr20   = ta.atr(20)
+    float atrSma  = ta.sma(atr, 50)
+    float rsi     = ta.rsi(close, 14)
+    [pdi, mdi, adx] = ta.dmi(atrLen, atrLen)
+    [stBand, stRaw] = ta.supertrend(stMult, atrLen)
+    int   stDir   = stRaw < 0 ? 1 : -1
+
+    bool  locChgD = timeframe.change("D")
+    bool  locChgM = timeframe.change("M")
+    bool  locChgY = timeframe.change("12M")
+    bool  vAnchor = timeframe.isintraday ? locChgD : timeframe.isdaily ? locChgM : locChgY
+    float volSma  = ta.sma(nz(volume, 0.0), 20)
+    bool  hasVol  = not na(volSma) and volSma > 0.0
+    float vwapVal = ta.vwap(hlc3, vAnchor)
+
+    float dHi     = ta.highest(high, donchLen)[1]
+    float dLo     = ta.lowest(low, donchLen)[1]
+    float kcUp    = e20 + kcMult * atr20
+    float kcDn    = e20 - kcMult * atr20
+
+    float atrRat  = not na(atrSma) and atrSma > 0.0 ? atr / atrSma : 1.0
+    bool  isIntra = timeframe.in_seconds() < 3600
+    float effMinV = (isIntra or not autoSwingVol) ? minVolRatio : 0.85
+    float effMaxV = (isIntra or not autoSwingVol) ? maxVolRatio : 99.0
+    bool  volOk   = not na(atrSma) and atrRat >= effMinV and atrRat <= effMaxV
+
+    bool  slopeL  = not useSlope or (not na(e50[slopeLen]) and e50 > e50[slopeLen])
+    bool  slopeS  = not useSlope or (not na(e50[slopeLen]) and e50 < e50[slopeLen])
+    bool  vwapL   = not useVwap  or not hasVol or na(vwapVal) or close > vwapVal
+    bool  vwapS   = not useVwap  or not hasVol or na(vwapVal) or close < vwapVal
+
+    float rng     = math.max(high - low, syminfo.mintick)
+    float cPos    = (close - low) / rng
+    float extUp   = atr > 0.0 ? (close - e21) / atr : 0.0
+    float extDn   = atr > 0.0 ? (e21 - close) / atr : 0.0
+
+    bool  dBrkL   = not na(dHi) and close > dHi
+    bool  dBrkS   = not na(dLo) and close < dLo
+    bool  kcBrkL  = useKcBreak and not na(kcUp) and not na(kcUp[1]) and close > kcUp and close[1] <= kcUp[1]
+    bool  kcBrkS  = useKcBreak and not na(kcDn) and not na(kcDn[1]) and close < kcDn and close[1] >= kcDn[1]
+
+    bool  baseL   = not na(e50) and not na(adx) and not na(rsi) and stDir == 1 and close > e50 and (not useEma200 or (not na(e200) and close > e200)) and slopeL and vwapL and adx >= adxMin and pdi > mdi and volOk and cPos >= minClosePos and extUp <= maxExtAtr and rsi < rsiBullCap
+    bool  baseS   = not na(e50) and not na(adx) and not na(rsi) and stDir == -1 and close < e50 and (not useEma200 or (not na(e200) and close < e200)) and slopeS and vwapS and adx >= adxMin and mdi > pdi and volOk and cPos <= (1.0 - minClosePos) and extDn <= maxExtAtr and rsi > (100.0 - rsiBullCap)
+
+    int   lCode   = baseL ? (dBrkL ? 1 : kcBrkL ? 2 : 0) : 0
+    int   sCode   = baseS ? (dBrkS ? 1 : kcBrkS ? 2 : 0) : 0
+    float vwapOut = hasVol ? vwapVal : na
+    [atr, e50, e200, stBand, vwapOut, stDir, lCode, sCode]
+
+[cAtr, cE50, cE200, cStBand, cVwap, cStDir, cLCode, cSCode] = f_coreEngine()
+
+f_coreEngineShifted() =>
+    [atr, e50, e200, stBand, vwapOut, stDir, lCode, sCode] = f_coreEngine()
+    [atr[1], e50[1], e200[1], stBand[1], vwapOut[1], stDir[1], lCode[1], sCode[1]]
+
+[mAtr, mE50, mE200, mStBand, mVwap, mStDir, mLCode, mSCode] = request.security(syminfo.tickerid, sigTf, f_coreEngineShifted(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+
+float effAtr    = usingMtfSig ? mAtr    : cAtr
+float effE50    = usingMtfSig ? mE50    : cE50
+float effE200   = usingMtfSig ? mE200   : cE200
+float effStBand = usingMtfSig ? mStBand : cStBand
+float effVwap   = usingMtfSig ? mVwap   : cVwap
+int   effStDir  = usingMtfSig ? mStDir  : cStDir
+int   effLCode  = usingMtfSig ? (newSigBar ? nz(mLCode, 0) : 0) : nz(cLCode, 0)
+int   effSCode  = usingMtfSig ? (newSigBar ? nz(mSCode, 0) : 0) : nz(cSCode, 0)
+
+[htfClose, htfEma20, htfEma50] = request.security(syminfo.tickerid, htfUsed, [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1]], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+bool htfBull = not useHtfBias or ((na(htfEma50) or htfClose > htfEma50) and (na(htfEma20) or htfClose > htfEma20))
+bool htfBear = not useHtfBias or ((na(htfEma50) or htfClose < htfEma50) and (na(htfEma20) or htfClose < htfEma20))
+
+// 4. GUARDRAILS & SIZING
+bool inSessRaw = not na(time(timeframe.period, sessWindow, sessTz))
+bool inSession = (not useSession) or (sigSec >= 3600) or inSessRaw
+
+var int   tradesToday    = 0
+var float dayStartEquity = strategy.initial_capital
+var bool  dailyLocked    = false
+var int   sigBarCounter  = 0
+var int   lastLossSigBar = -10000
+var int   prevClosedCnt  = 0
+
+if not usingMtfSig or newSigBar
+    sigBarCounter += 1
+
+if chgDay
+    tradesToday    := 0
+    dayStartEquity := strategy.equity
+    dailyLocked    := false
+
+float dayPnlPct = dayStartEquity > 0.0 ? ((strategy.equity - dayStartEquity) / dayStartEquity) * 100.0 : 0.0
+if useDayGuard and dayPnlPct <= -maxDayLoss
+    dailyLocked := true
+
+if strategy.closedtrades > prevClosedCnt
+    if strategy.closedtrades.profit(strategy.closedtrades - 1) < 0.0
+        lastLossSigBar := sigBarCounter
+    prevClosedCnt := strategy.closedtrades
+
+bool inCooldown  = (sigBarCounter - lastLossSigBar) <= coolBars
+bool underDayCap = not useDayGuard or (tradesToday < maxTradesD and not dailyLocked)
+bool canTrade    = barstate.isconfirmed and strategy.position_size == 0 and inSession and underDayCap and not inCooldown and not na(effAtr) and effAtr > 0.0
+bool allowLong   = tradeDir == "Long & Short" or tradeDir == "Long Only"
+bool allowShort  = tradeDir == "Long & Short" or tradeDir == "Short Only"
+bool goLong      = canTrade and allowLong  and effLCode > 0 and htfBull and effSCode == 0
+bool goShort     = canTrade and allowShort and effSCode > 0 and htfBear and effLCode == 0
+
+f_calcQty(float entryPx, float rDist) =>
+    float riskUsd = strategy.equity * (riskPct / 100.0)
+    float rawQ    = rDist > 0.0 and syminfo.pointvalue > 0.0 ? riskUsd / (rDist * syminfo.pointvalue) : 0.0
+    float maxQ    = entryPx > 0.0 and syminfo.pointvalue > 0.0 ? (strategy.equity * (maxPosPct / 100.0)) / (entryPx * syminfo.pointvalue) : 0.0
+    float capped  = math.min(rawQ, maxQ)
+    wholeUnits ? math.floor(capped) : capped
+
+// 5. EXECUTION & DETERMINISTIC EXPLICIT-QTY EXIT ENGINE
+var float activeEntry      = na
+var float activeRisk       = na
+var float activeStop       = na
+var float activeRunnerStop = na
+var float activeTp1        = na
+var float activeTp2        = na
+var float activeTp3        = na
+var float initialQty       = na
+var float qtyTp1           = na
+var float qtyTp2           = na
+var bool  tp1Hit           = false
+var bool  tp2Hit           = false
+
+float f1 = useAnyTp1 ? (tp1Pct / 100.0) : 0.0
+float f2 = use3Tier ? math.min(tp2Pct / 100.0, math.max(0.0, 1.0 - f1)) : 0.0
+
+if goLong
+    float rDist = math.max(effAtr * slAtrMult, close * (minStopPct / 100.0))
+    float qty   = f_calcQty(close, rDist)
+    if qty > 0.0
+        string trig = effLCode == 1 ? "DONCH" : "KC"
+        float pStop = close - rDist
+        float pTp1  = close + rDist * tp1R
+        float pTp2  = close + rDist * tp2R
+        float pTp3  = close + rDist * tp3R
+        string msg  = '{"side":"buy","trigger":"' + trig + '","tf":"' + sigTf + '","entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(pStop, format.mintick) + ',"tp1":' + str.tostring(pTp1, format.mintick) + ',"tp2":' + str.tostring(pTp2, format.mintick) + ',"tp3":' + str.tostring(pTp3, format.mintick) + '}'
+        strategy.entry("Long", strategy.long, qty = qty, comment = "L-" + trig, alert_message = msg)
+
+        activeEntry      := close
+        activeRisk       := rDist
+        activeStop       := pStop
+        activeRunnerStop := pStop
+        activeTp1        := pTp1
+        activeTp2        := pTp2
+        activeTp3        := pTp3
+        initialQty       := qty
+        qtyTp1           := wholeUnits ? math.floor(qty * f1) : qty * f1
+        qtyTp2           := wholeUnits ? math.floor(math.min(math.max(0.0, qty - qtyTp1), qty * f2)) : math.min(math.max(0.0, qty - qtyTp1), qty * f2)
+        tp1Hit           := false
+        tp2Hit           := false
+        tradesToday      += 1
+
+        if useAnyTp1 and qtyTp1 > 0.0
+            strategy.exit("L-TP1", from_entry = "Long", qty = qtyTp1, limit = activeTp1, stop = activeStop, comment_profit = "TP1", comment_loss = "SL")
+        if use3Tier and qtyTp2 > 0.0
+            strategy.exit("L-TP2", from_entry = "Long", qty = qtyTp2, limit = activeTp2, stop = activeRunnerStop, comment_profit = "TP2", comment_loss = "SL")
+        strategy.exit("L-TP3", from_entry = "Long", limit = activeTp3, stop = activeRunnerStop, comment_profit = use3Tier ? "TP3" : "TP", comment_loss = "SL")
+
+if goShort
+    float rDist = math.max(effAtr * slAtrMult, close * (minStopPct / 100.0))
+    float qty   = f_calcQty(close, rDist)
+    if qty > 0.0
+        string trig = effSCode == 1 ? "DONCH" : "KC"
+        float pStop = close + rDist
+        float pTp1  = close - rDist * tp1R
+        float pTp2  = close - rDist * tp2R
+        float pTp3  = close - rDist * tp3R
+        string msg  = '{"side":"sell","trigger":"' + trig + '","tf":"' + sigTf + '","entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(pStop, format.mintick) + ',"tp1":' + str.tostring(pTp1, format.mintick) + ',"tp2":' + str.tostring(pTp2, format.mintick) + ',"tp3":' + str.tostring(pTp3, format.mintick) + '}'
+        strategy.entry("Short", strategy.short, qty = qty, comment = "S-" + trig, alert_message = msg)
+
+        activeEntry      := close
+        activeRisk       := rDist
+        activeStop       := pStop
+        activeRunnerStop := pStop
+        activeTp1        := pTp1
+        activeTp2        := pTp2
+        activeTp3        := pTp3
+        initialQty       := qty
+        qtyTp1           := wholeUnits ? math.floor(qty * f1) : qty * f1
+        qtyTp2           := wholeUnits ? math.floor(math.min(math.max(0.0, qty - qtyTp1), qty * f2)) : math.min(math.max(0.0, qty - qtyTp1), qty * f2)
+        tp1Hit           := false
+        tp2Hit           := false
+        tradesToday      += 1
+
+        if useAnyTp1 and qtyTp1 > 0.0
+            strategy.exit("S-TP1", from_entry = "Short", qty = qtyTp1, limit = activeTp1, stop = activeStop, comment_profit = "TP1", comment_loss = "SL")
+        if use3Tier and qtyTp2 > 0.0
+            strategy.exit("S-TP2", from_entry = "Short", qty = qtyTp2, limit = activeTp2, stop = activeRunnerStop, comment_profit = "TP2", comment_loss = "SL")
+        strategy.exit("S-TP3", from_entry = "Short", limit = activeTp3, stop = activeRunnerStop, comment_profit = use3Tier ? "TP3" : "TP", comment_loss = "SL")
+
+if strategy.position_size > 0
+    if strategy.position_size[1] <= 0
+        float fillPx = strategy.position_avg_price
+        activeEntry := fillPx
+        if high < activeTp1
+            initialQty := strategy.position_size
+            qtyTp1     := wholeUnits ? math.floor(initialQty * f1) : initialQty * f1
+            qtyTp2     := wholeUnits ? math.floor(math.min(math.max(0.0, initialQty - qtyTp1), initialQty * f2)) : math.min(math.max(0.0, initialQty - qtyTp1), initialQty * f2)
+        activeStop       := fillPx - activeRisk
+        activeRunnerStop := math.max(nz(activeRunnerStop, activeStop), activeStop)
+        activeTp1        := fillPx + activeRisk * tp1R
+        activeTp2        := fillPx + activeRisk * tp2R
+        activeTp3        := fillPx + activeRisk * tp3R
+    if useAnyTp1 and not tp1Hit and (strategy.position_size < nz(initialQty, strategy.position_size) * 0.95 or high >= activeTp1)
+        tp1Hit           := true
+        activeRunnerStop := math.max(activeRunnerStop, activeEntry + activeRisk * beBufferR)
+    if use3Tier and tp1Hit and not tp2Hit and high >= activeTp2
+        tp2Hit           := true
+        activeRunnerStop := math.max(activeRunnerStop, activeTp1)
+    if (tp1Hit or not useAnyTp1) and not na(effAtr) and (not usingMtfSig or newSigBar)
+        float trM = (use3Tier and tp2Hit) ? trail2Atr : trail1Atr
+        if trM > 0.0
+            activeRunnerStop := math.max(activeRunnerStop, close - effAtr * trM)
+    if useAnyTp1 and not tp1Hit and qtyTp1 > 0.0
+        strategy.exit("L-TP1", from_entry = "Long", qty = qtyTp1, limit = activeTp1, stop = activeStop, comment_profit = "TP1", comment_loss = "SL")
+    if use3Tier and not tp2Hit and qtyTp2 > 0.0
+        strategy.exit("L-TP2", from_entry = "Long", qty = qtyTp2, limit = activeTp2, stop = activeRunnerStop, comment_profit = "TP2", comment_loss = tp1Hit ? "BE/TR" : "SL")
+    strategy.exit("L-TP3", from_entry = "Long", limit = activeTp3, stop = activeRunnerStop, comment_profit = use3Tier ? "TP3" : "TP", comment_loss = tp2Hit ? "LOCK" : tp1Hit ? "BE/TR" : "SL")
+
+if strategy.position_size < 0
+    if strategy.position_size[1] >= 0
+        float fillPx = strategy.position_avg_price
+        activeEntry := fillPx
+        if low > activeTp1
+            initialQty := math.abs(strategy.position_size)
+            qtyTp1     := wholeUnits ? math.floor(initialQty * f1) : initialQty * f1
+            qtyTp2     := wholeUnits ? math.floor(math.min(math.max(0.0, initialQty - qtyTp1), initialQty * f2)) : math.min(math.max(0.0, initialQty - qtyTp1), initialQty * f2)
+        activeStop       := fillPx + activeRisk
+        activeRunnerStop := math.min(nz(activeRunnerStop, activeStop), activeStop)
+        activeTp1        := fillPx - activeRisk * tp1R
+        activeTp2        := fillPx - activeRisk * tp2R
+        activeTp3        := fillPx - activeRisk * tp3R
+    if useAnyTp1 and not tp1Hit and (math.abs(strategy.position_size) < nz(initialQty, math.abs(strategy.position_size)) * 0.95 or low <= activeTp1)
+        tp1Hit           := true
+        activeRunnerStop := math.min(activeRunnerStop, activeEntry - activeRisk * beBufferR)
+    if use3Tier and tp1Hit and not tp2Hit and low <= activeTp2
+        tp2Hit           := true
+        activeRunnerStop := math.min(activeRunnerStop, activeTp1)
+    if (tp1Hit or not useAnyTp1) and not na(effAtr) and (not usingMtfSig or newSigBar)
+        float trM = (use3Tier and tp2Hit) ? trail2Atr : trail1Atr
+        if trM > 0.0
+            activeRunnerStop := math.min(activeRunnerStop, close + effAtr * trM)
+    if useAnyTp1 and not tp1Hit and qtyTp1 > 0.0
+        strategy.exit("S-TP1", from_entry = "Short", qty = qtyTp1, limit = activeTp1, stop = activeStop, comment_profit = "TP1", comment_loss = "SL")
+    if use3Tier and not tp2Hit and qtyTp2 > 0.0
+        strategy.exit("S-TP2", from_entry = "Short", qty = qtyTp2, limit = activeTp2, stop = activeRunnerStop, comment_profit = "TP2", comment_loss = tp1Hit ? "BE/TR" : "SL")
+    strategy.exit("S-TP3", from_entry = "Short", limit = activeTp3, stop = activeRunnerStop, comment_profit = use3Tier ? "TP3" : "TP", comment_loss = tp2Hit ? "LOCK" : tp1Hit ? "BE/TR" : "SL")
+
+if strategy.position_size == 0 and strategy.position_size[1] != 0
+    activeEntry      := na
+    activeRisk       := na
+    activeStop       := na
+    activeRunnerStop := na
+    activeTp1        := na
+    activeTp2        := na
+    activeTp3        := na
+    initialQty       := na
+    qtyTp1           := na
+    qtyTp2           := na
+    tp1Hit           := false
+    tp2Hit           := false
+
+// 6. VISUALS
+plot(showOverlay ? effE50    : na, "EMA 50",        color = color.new(#2962ff, 25), linewidth = 2)
+plot(showOverlay ? effE200   : na, "EMA 200",       color = color.new(#ff9800, 20), linewidth = 2)
+plot(showOverlay ? effVwap   : na, "Anchored VWAP", color = color.new(#e040fb, 35), linewidth = 1, style = plot.style_circles)
+plot(showOverlay ? effStBand : na, "SuperTrend",    color = effStDir == 1 ? color.new(#22c55e, 20) : color.new(#ef4444, 20), linewidth = 2, style = plot.style_linebr)
+bool inPos = strategy.position_size != 0
+pE  = plot(showOverlay and inPos ? activeEntry      : na, "Entry", color = color.new(color.white, 15), style = plot.style_linebr, linewidth = 1)
+pSL = plot(showOverlay and inPos ? activeRunnerStop : na, "SL",    color = color.new(#ef4444, 0),      style = plot.style_linebr, linewidth = 2)
+pT3 = plot(showOverlay and inPos ? activeTp3        : na, "TP3",   color = color.new(#22c55e, 0),      style = plot.style_linebr, linewidth = 2)
+fill(pE, pT3, color = showOverlay and inPos ? color.new(#22c55e, 88) : na)
+fill(pE, pSL, color = showOverlay and inPos ? color.new(#ef4444, 88) : na)

@@ -1,0 +1,106 @@
+//@version=6
+indicator("RSI Bullish Divergence - Early BUY", shorttitle="RSI DIV EARLY v2", overlay=false, max_lines_count=300, max_labels_count=300, max_bars_back=1000)
+
+string G1 = "RSI and pivots"
+int rsiLength = input.int(14, "RSI length", minval=2, group=G1)
+int pivotLeft = input.int(3, "Pivot left bars", minval=1, group=G1)
+int pivotRight = input.int(2, "Pivot right bars", minval=1, group=G1)
+int minGap = input.int(5, "Minimum bars between lows", minval=1, group=G1)
+int maxGap = input.int(60, "Maximum bars between lows", minval=5, group=G1)
+float maxRsi = input.float(50, "Maximum RSI at second low", minval=1, maxval=70, group=G1)
+bool useOversold = input.bool(false, "Require first RSI low", group=G1)
+float firstRsiMax = input.float(35, "First RSI maximum", minval=1, maxval=60, group=G1)
+bool requireLowest = input.bool(true, "Second low is lowest since first", group=G1)
+
+string G2 = "BUY timing and display"
+string entryMode = input.string("Early bullish candle", "BUY timing", options=["Early bullish candle", "Balanced previous high break", "Conservative pivot high break"], group=G2)
+int confirmBars = input.int(5, "Bars to wait after divergence", minval=0, maxval=20, group=G2)
+int cooldown = input.int(15, "Minimum bars between BUY signals", minval=0, group=G2)
+bool showDivLines = input.bool(true, "Show divergence lines", group=G2)
+bool showBuy = input.bool(true, "Show BUY labels", group=G2)
+
+color green = color.rgb(0, 220, 105)
+float rsiValue = ta.rsi(close, rsiLength)
+float pivotPrice = ta.pivotlow(low, pivotLeft, pivotRight)
+float pivotRsi = rsiValue[pivotRight]
+float pivotHigh = high[pivotRight]
+int pivotBar = bar_index - pivotRight
+
+var float prevPrice = na
+var float prevRsi = na
+var int prevBar = na
+var bool pending = false
+var int pendingBar = na
+var float pendingHigh = na
+var float pendingLow = na
+var int divStartBar = na
+var float divStartPrice = na
+var float divStartRsi = na
+var int divEndBar = na
+var float divEndPrice = na
+var float divEndRsi = na
+var int lastBuyBar = na
+
+bool divergence = false
+bool buy = false
+
+if barstate.isconfirmed
+    if pending
+        bool triggerPending = entryMode == "Early bullish candle" ? (close > open) : entryMode == "Balanced previous high break" ? close > high[1] : close > pendingHigh
+        if bar_index - pendingBar <= confirmBars and triggerPending and (na(lastBuyBar) or bar_index - lastBuyBar >= cooldown)
+            buy := true
+            pending := false
+        else if bar_index - pendingBar > confirmBars or close < pendingLow
+            pending := false
+
+    if not na(pivotPrice)
+        bool gapOk = not na(prevBar) and pivotBar - prevBar >= minGap and pivotBar - prevBar <= maxGap
+        bool shapeOk = not na(prevPrice) and pivotPrice < prevPrice and pivotRsi > prevRsi and pivotRsi < maxRsi
+        bool oversoldOk = not useOversold or prevRsi < firstRsiMax
+        bool lowestOk = true
+        if requireLowest and not na(prevBar)
+            int barsBack = bar_index - prevBar
+            for i = 0 to barsBack
+                if low[i] < pivotPrice
+                    lowestOk := false
+                    break
+        divergence := gapOk and shapeOk and oversoldOk and lowestOk
+
+        if divergence
+            divStartBar := prevBar
+            divStartPrice := prevPrice
+            divStartRsi := prevRsi
+            divEndBar := pivotBar
+            divEndPrice := pivotPrice
+            divEndRsi := pivotRsi
+            pendingBar := bar_index
+            pendingHigh := pivotHigh
+            pendingLow := pivotPrice
+            bool triggerNow = entryMode == "Early bullish candle" ? (close > open) : entryMode == "Balanced previous high break" ? close > high[1] : close > pivotHigh
+            bool cooldownOk = na(lastBuyBar) or bar_index - lastBuyBar >= cooldown
+            if triggerNow and cooldownOk
+                buy := true
+                pending := false
+            else
+                pending := confirmBars > 0
+
+        prevPrice := pivotPrice
+        prevRsi := pivotRsi
+        prevBar := pivotBar
+
+if divergence and showDivLines
+    line.new(divStartBar, divStartPrice, divEndBar, divEndPrice, xloc=xloc.bar_index, color=green, width=2, force_overlay=true)
+    line.new(divStartBar, divStartRsi, divEndBar, divEndRsi, xloc=xloc.bar_index, color=green, width=2)
+
+if buy
+    lastBuyBar := bar_index
+    if showBuy
+        label.new(bar_index, low, "BUY", xloc=xloc.bar_index, yloc=yloc.belowbar, style=label.style_label_up, color=green, textcolor=color.black, size=size.small, force_overlay=true)
+        label.new(bar_index, rsiValue, "BUY", xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_up, color=green, textcolor=color.black, size=size.tiny)
+
+plot(rsiValue, "RSI", color=color.rgb(179, 136, 255), linewidth=2)
+hline(70, "Overbought", color=color.new(color.red, 50), linestyle=hline.style_dashed)
+hline(50, "Midline", color=color.new(color.gray, 65), linestyle=hline.style_dotted)
+hline(30, "Oversold", color=color.new(color.green, 50), linestyle=hline.style_dashed)
+plotshape(buy, title="Confirmed BUY", style=shape.triangleup, location=location.belowbar, color=green, size=size.tiny, force_overlay=true)
+alertcondition(buy, "BUY - RSI bullish divergence", "{{ticker}}: RSI bullish divergence BUY, close={{close}}")
