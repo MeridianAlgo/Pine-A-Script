@@ -35,6 +35,14 @@ After converting, the CLI loads the output, runs it on 300 sample bars, and prin
 
 A converted script is a program. The review runs it in a restricted context with a time limit, but Node's `vm` is not a security sandbox, and `run()` in your own code has no restrictions at all. Read scripts from people you do not trust before running them.
 
+## Adding Examples Locally
+
+```bash
+npm run local              # then open http://localhost:3210
+```
+
+Paste a script, name it and press **Save to examples**, or add several `.pine` files at once. Each is saved to `examples/` and converted into `converted/`. `npm test` runs every example, so fix or remove one that fails to convert before committing it.
+
 ## Running Converted Output
 
 ```javascript

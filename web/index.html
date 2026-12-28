@@ -123,6 +123,16 @@
   .status.err .label { color: var(--red); }
   .status ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
   .copied { color: var(--green); font-size: 0.8rem; }
+  input[type="text"] {
+    font: inherit;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+  #local { display: flex; flex-wrap: wrap; gap: 10px; }
+  #local[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -136,6 +146,13 @@
   <div class="toolbar">
     <button id="convert" class="primary">Convert →</button>
     <select id="examples" title="Load an example"><option value="">Load example…</option></select>
+    <!-- Shown only under `npm run local`, which can write into the repo. -->
+    <span id="local" hidden>
+      <input id="name" type="text" placeholder="file name" aria-label="Example file name" />
+      <button id="save">Save to examples</button>
+      <button id="pick">Add .pine files…</button>
+      <input id="files" type="file" accept=".pine,.txt" multiple hidden />
+    </span>
     <div class="spacer"></div>
     <button id="copy">Copy output</button>
     <button id="download">Download .js</button>
@@ -248,25 +265,72 @@ $('download').addEventListener('click', () => {
   URL.revokeObjectURL(a.href);
 });
 
-// Populate examples from the manifest the workflow writes (examples/manifest.json).
-fetch('./examples/manifest.json')
-  .then(r => r.ok ? r.json() : [])
-  .then(list => {
-    const sel = $('examples');
-    for (const name of list) {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = name.replace(/\.pine$/, '').replace(/_/g, ' ');
-      sel.appendChild(opt);
-    }
-  })
+// Populate examples from examples/manifest.json (written by the Pages workflow,
+// or served by tools/server.js).
+function loadExampleList() {
+  return fetch('./examples/manifest.json')
+    .then(r => r.ok ? r.json() : [])
+    .then(list => {
+      const sel = $('examples');
+      sel.length = 1;
+      for (const name of list) {
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = name.replace(/\.pine$/, '').replace(/_/g, ' ');
+        sel.appendChild(opt);
+      }
+    })
+    .catch(() => {});
+}
+loadExampleList();
+
+async function save(name, code, overwrite = false) {
+  const res = await fetch('./save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, code, overwrite }),
+  });
+  const body = await res.json();
+  if (res.status === 409 && confirm(`${body.error}. Overwrite it?`)) return save(name, code, true);
+  return body;
+}
+
+// Saves each [name, code] pair in turn and lists what happened to every one.
+async function saveAll(scripts) {
+  const lines = [];
+  let failed = false;
+  for (const [name, code] of scripts) {
+    const body = await save(name, code).catch(e => ({ error: e.message }));
+    const problems = body.error ? [body.error] : body.errors;
+    failed ||= problems.length > 0;
+    const summary = body.error ? 'not saved'
+      : body.ok ? `saved and converted to converted/${body.name}.js` : 'saved, but conversion failed';
+    const notes = [...problems, ...(body.warnings ?? [])].map(n => `<li>${escapeHtml(n)}</li>`).join('');
+    lines.push(`<li>${escapeHtml(body.name ?? name)}: ${summary}${notes ? `<ul>${notes}</ul>` : ''}</li>`);
+  }
+  status.className = `status show ${failed ? 'err' : 'ok'}`;
+  status.innerHTML = `<span class="label">${scripts.length} script(s) processed</span><ul>${lines.join('')}</ul>`;
+  await loadExampleList();
+}
+
+$('save').addEventListener('click', () => saveAll([[$('name').value, input.value]]));
+$('pick').addEventListener('click', () => $('files').click());
+$('files').addEventListener('change', async (e) => {
+  const scripts = await Promise.all([...e.target.files].map(async f => [f.name.replace(/\.(pine|txt)$/i, ''), await f.text()]));
+  e.target.value = '';
+  if (scripts.length) await saveAll(scripts);
+});
+
+fetch('./local')
+  .then(r => r.ok ? r.json() : null)
+  .then(info => { if (info?.save) $('local').hidden = false; })
   .catch(() => {});
 
 $('examples').addEventListener('change', async (e) => {
   const file = e.target.value;
   if (!file) return;
   const res = await fetch('./examples/' + file);
-  if (res.ok) { input.value = await res.text(); convert(); }
+  if (res.ok) { input.value = await res.text(); $('name').value = file.replace(/\.pine$/, ''); convert(); }
 });
 
 convert();
