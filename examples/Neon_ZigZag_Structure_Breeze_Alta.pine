@@ -1,0 +1,156 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org
+// © Breeze_Alta_Alder-World
+
+//@version=6
+indicator("Neon ZigZag Structure [Breeze Alta Alder]", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// =============================================================================
+// 1. INPUTS
+// =============================================================================
+string grpZz    = "1. ZigZag Core Settings"
+int    zzDepth  = input.int(12, "Pivot Depth (Bars)", minval = 2, maxval = 100, group = grpZz)
+float  zzDev    = input.float(0.15, "Min Deviation (%)", minval = 0.0, maxval = 10.0, step = 0.05, group = grpZz)
+int    maxLegs  = input.int(80, "Max Visible Neon Legs", minval = 10, maxval = 140, tooltip = "Limits active neon glow legs to keep chart performance ultra-fast.", group = grpZz)
+
+string grpStyle = "2. Breeze Alta Neon Aesthetics"
+color  upNeon   = input.color(#00FF88, "Bullish Wave Neon Color", group = grpStyle)
+color  dnNeon   = input.color(#FF0044, "Bearish Wave Neon Color", group = grpStyle)
+bool   showGlow = input.bool(true, "Enable 3-Layer Neon Glow Aura", group = grpStyle)
+bool   showTags = input.bool(true, "Show Swing Tags (HH / HL / LH / LL)", group = grpStyle)
+bool   showPct  = input.bool(true, "Show Wave % Change in Tag", group = grpStyle)
+string tagSize  = input.string("Tiny", "Tag Text Size", options = ["Tiny", "Small", "Normal"], group = grpStyle)
+
+// =============================================================================
+// 2. HELPER FUNCTIONS & STORAGE
+// =============================================================================
+f_sz(string s) =>
+    s == "Normal" ? size.normal : s == "Small" ? size.small : size.tiny
+
+type NeonLeg
+    line coreLine
+    line midGlow
+    line outerGlow
+
+var NeonLeg[] legPool   = array.new<NeonLeg>()
+var label[]   tagPool   = array.new<label>()
+
+var int   zzDir         = 0
+var float lastPivPx     = na
+var int   lastPivBar    = na
+var float prevHighPx    = na
+var float prevLowPx     = na
+var label activeTag     = na
+
+f_drawNeonSegment(int x1, float y1, int x2, float y2, bool isBull) =>
+    color baseCol = isBull ? upNeon : dnNeon
+    line lOuter   = showGlow ? line.new(x1, y1, x2, y2, color = color.new(baseCol, 86), width = 8) : na
+    line lMid     = showGlow ? line.new(x1, y1, x2, y2, color = color.new(baseCol, 65), width = 4) : na
+    line lCore    = line.new(x1, y1, x2, y2, color = baseCol, width = 2)
+    NeonLeg.new(lCore, lMid, lOuter)
+
+f_updateNeonSegment(NeonLeg seg, int x2, float y2) =>
+    if not na(seg.coreLine)
+        line.set_xy2(seg.coreLine, x2, y2)
+    if not na(seg.midGlow)
+        line.set_xy2(seg.midGlow, x2, y2)
+    if not na(seg.outerGlow)
+        line.set_xy2(seg.outerGlow, x2, y2)
+
+f_deleteNeonSegment(NeonLeg seg) => 
+    if not na(seg.coreLine) 
+        line.delete(seg.coreLine) 
+    if not na(seg.midGlow) 
+        line.delete(seg.midGlow) 
+    if not na(seg.outerGlow) 
+        line.delete(seg.outerGlow) 
+
+f_buildTagText(string structStr, float startPx, float endPx) => 
+    float chgPct = startPx > 0 ? ((endPx - startPx) / startPx) * 100.0 : 0.0 
+    string pctStr = showPct ? ("\n(" + (chgPct > 0 ? "+" : "") + str.tostring(chgPct, "#.2") + "%)") : "" 
+    structStr + pctStr
+
+// ============================================================================= 
+// 3. ZIGZAG ENGINE & REAL-TIME NEON RENDERING 
+// ============================================================================= 
+float hiMax = ta.highest(high, zzDepth) 
+float loMin = ta.lowest(low, zzDepth) 
+bool isHi = high == hiMax 
+bool isLo = low == loMin 
+
+if na(lastPivPx) 
+    if isHi 
+        zzDir := 1 
+        lastPivPx := high 
+        lastPivBar := bar_index 
+        prevHighPx := high 
+    else if isLo 
+        zzDir := -1 
+        lastPivPx := low 
+        lastPivBar := bar_index 
+        prevLowPx := low 
+else 
+    if zzDir == 1
+        // Extend active bullish leg if a new swing high is made 
+        if high > lastPivPx 
+            lastPivPx := high 
+            lastPivBar := bar_index 
+            if array.size(legPool) > 0 
+                f_updateNeonSegment(array.get(legPool, array.size(legPool) - 1), lastPivBar, lastPivPx) 
+            if showTags and not na(activeTag) 
+                string sType = na(prevHighPx) or lastPivPx >= prevHighPx ? "HH" : "LH" 
+                float baseP = nz(prevLowPx, lastPivPx) 
+                label.set_xy(activeTag, lastPivBar, lastPivPx) 
+                label.set_text(activeTag, f_buildTagText(sType, baseP, lastPivPx)) 
+        // Pivot down to bearish leg when low meets deviation threshold 
+        else if isLo and bar_index > lastPivBar 
+            float dropPct = ((lastPivPx - low) / lastPivPx) * 100.0 
+            if dropPct >= zzDev 
+                prevHighPx := lastPivPx 
+                int xStart = lastPivBar 
+                float yStart = lastPivPx 
+                zzDir := -1 
+                lastPivPx := low 
+                lastPivBar := bar_index 
+                NeonLeg newDnLeg = f_drawNeonSegment(xStart, yStart, lastPivBar, lastPivPx, false) 
+                array.push(legPool, newDnLeg) 
+                if showTags 
+                    string sType = na(prevLowPx) or lastPivPx <= prevLowPx ? "LL" : "HL" 
+                    activeTag := label.new(lastPivBar, lastPivPx, f_buildTagText(sType, yStart, lastPivPx), style = label.style_label_up, color = color.new(#05080c, 25), textcolor = dnNeon, size = f_sz(tagSize)) 
+                    array.push(tagPool, activeTag) 
+                    
+    else if zzDir == -1
+        // Extend active bearish leg if a new swing low is made 
+        if low < lastPivPx 
+            lastPivPx := low 
+            lastPivBar := bar_index 
+            if array.size(legPool) > 0 
+                f_updateNeonSegment(array.get(legPool, array.size(legPool) - 1), lastPivBar, lastPivPx) 
+            if showTags and not na(activeTag) 
+                string sType = na(prevLowPx) or lastPivPx <= prevLowPx ? "LL" : "HL" 
+                float baseP = nz(prevHighPx, lastPivPx) 
+                label.set_xy(activeTag, lastPivBar, lastPivPx) 
+                label.set_text(activeTag, f_buildTagText(sType, baseP, lastPivPx))
+        // Pivot up to bullish leg when high meets deviation threshold 
+        else if isHi and bar_index > lastPivBar 
+            float risePct = ((high - lastPivPx) / lastPivPx) * 100.0 
+            if risePct >= zzDev 
+                prevLowPx := lastPivPx 
+                int xStart = lastPivBar 
+                float yStart = lastPivPx 
+                zzDir := 1 
+                lastPivPx := high 
+                lastPivBar := bar_index 
+                NeonLeg newUpLeg = f_drawNeonSegment(xStart, yStart, lastPivBar, lastPivPx, true) 
+                array.push(legPool, newUpLeg) 
+                if showTags 
+                    string sType = na(prevHighPx) or lastPivPx >= prevHighPx ? "HH" : "LH" 
+                    activeTag := label.new(lastPivBar, lastPivPx, f_buildTagText(sType, yStart, lastPivPx), style = label.style_label_down, color = color.new(#05080c, 25), textcolor = upNeon, size = f_sz(tagSize)) 
+                    array.push(tagPool, activeTag)
+                    
+// Clean up oldest legs and labels to stay within TradingView object limits 
+while array.size(legPool) > maxLegs 
+    f_deleteNeonSegment(array.shift(legPool)) 
+while array.size(tagPool) > maxLegs 
+    label.delete(array.shift(tagPool)) 
+
+

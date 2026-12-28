@@ -25,6 +25,7 @@ jobs:
           cp web/index.html _site/index.html
           cp src/*.js _site/src/
           cp examples/*.pine _site/examples/
+          cp -r examples/SOURCES.md examples/licenses _site/examples/
           # manifest the page fetches to populate the examples dropdown
           ( cd examples && ls *.pine | sort | sed 's/.*/"&"/' | paste -sd, - | sed 's/^/[/;s/$/]/' ) > _site/examples/manifest.json
       - uses: actions/upload-pages-artifact@v3

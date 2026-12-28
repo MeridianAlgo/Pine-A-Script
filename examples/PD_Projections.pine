@@ -1,0 +1,755 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © mayb1dayy
+//@version=6
+indicator("PD Projections+ (M1D)", "PDP+", overlay = true, max_lines_count = 30, max_labels_count = 20, max_boxes_count = 20)
+
+// Reads the previous day against the day before it (inside, broke out, or swept and closed back in),
+// then counts what the next day did after every past day of the same kind: how big its range was, how far
+// it ran from its open, and how often it took the previous high or low. Those counts are scaled by the
+// ADR and ATR to give today's expected range and the zone each side usually runs to.
+// The London zones do the same for 02:00 to 05:00 New York, measured from the 02:00 open.
+
+// == INPUTS ==
+const string G_READ = "Read"
+const string G_LOOK = "Look"
+const string G_TBL  = "Tables"
+
+int    adrLen  = input.int(5, "ADR length (days)", minval = 1, maxval = 50, group = G_READ, tooltip = "Average daily range: the mean high to low of the last finished days")
+int    atrLen  = input.int(14, "ATR length (days)", minval = 1, maxval = 50, group = G_READ, tooltip = "Average true range on the daily, which also counts the gap from the previous close")
+string basis   = input.string("ADR and ATR", "Expected range from", options = ["ADR and ATR", "ADR", "ATR"], group = G_READ, tooltip = "ADR and ATR = the average of the two")
+int    band    = input.int(15, "Expand / contract margin (%)", minval = 0, maxval = 100, group = G_READ, tooltip = "Today's expected range against yesterday's range. More than this much bigger reads EXPAND, more than this much smaller reads CONTRACT, anything between reads SIMILAR")
+int    keepN   = input.int(500, "Most past days per kind", minval = 50, maxval = 1000, group = G_READ)
+int    minN    = input.int(20, "Fewest past days per kind", minval = 3, maxval = 200, group = G_READ, tooltip = "Below this many past days of the same kind, the read shows a ? and the move zones are not drawn")
+
+bool   showBox = input.bool(true, "Previous day box", group = G_LOOK, tooltip = "Yesterday's range, with the trend it points to written inside: up after a close above the prior high or a swept low, down after a close below the prior low or a swept high, X when it stayed inside or swept both sides")
+bool   showPD  = input.bool(true, "PDH and PDL", group = G_LOOK)
+bool   showEQ  = input.bool(true, "PDEQ", group = G_LOOK, tooltip = "Halfway between the previous day high and low")
+bool   showMv  = input.bool(true, "Move zones", group = G_LOOK, tooltip = "From today's open. The line is how far the day's longer side runs on half of days like this one; the far edge of the zone is where it stops on three days in four")
+bool   showDO  = input.bool(false, "Day open", group = G_LOOK, tooltip = "The open the move zones are measured from: 18:00 New York on futures")
+bool   showMO  = input.bool(true, "Midnight open", group = G_LOOK, tooltip = "The 00:00 New York open, named 12AM")
+bool   showLbl = input.bool(true, "Labels", group = G_LOOK)
+bool   showPx  = input.bool(false, "Prices on names", group = G_LOOK)
+int    TXT     = input.int(10, "Text size", minval = 6, maxval = 14, group = G_LOOK)
+int    runway  = input.int(8, "Names start (bars past price)", minval = 2, maxval = 100, group = G_LOOK)
+color  BULL    = input.color(#A88BE6, "Bullish", group = G_LOOK, inline = "c")
+color  BEAR    = input.color(#4A4A4A, "Bearish", group = G_LOOK, inline = "c")
+int    shadeTr = input.int(88, "Shade transparency", minval = 50, maxval = 98, group = G_LOOK)
+
+bool   showTbl = input.bool(true, "Read table", group = G_TBL)
+string tblPos  = input.string("Top Right", "Position", options = ["Top Right", "Middle Right", "Bottom Right"], group = G_TBL)
+string screen  = input.string("PC", "Screen", options = ["PC", "Phone"], group = G_TBL, tooltip = "Phone hides the table and keeps the drawings")
+
+bool   showNY  = input.bool(true, "New York part of the previous day", group = G_LOOK, tooltip = "Shades 07:00 to 17:00 New York inside the previous day box")
+color  nyCol   = input.color(color.new(#787B86, 72), "New York shade", group = G_LOOK)
+bool   showWO  = input.bool(true, "Week open", group = G_LOOK, tooltip = "This week's open, named W OPEN: Sunday 18:00 New York on futures")
+bool   showPMO = input.bool(true, "Previous month open", group = G_LOOK, tooltip = "The open of the month before this one, named PMO")
+float  farX    = input.float(2, "Hide W OPEN and PMO further than (x ADR)", minval = 0, maxval = 20, step = 0.5, group = G_LOOK, tooltip = "A level further from the day open than this many ADRs is not drawn, so it does not squash the chart. Its price stays in the table. 0 = always drawn. Example: ADR 750 points, 2 = 1500 points")
+
+color  ldCol   = input.color(#F23645, "London shade", group = G_LOOK)
+bool   showLD  = input.bool(true, "London move zones", group = G_LOOK, tooltip = "From the 02:00 New York open, on charts of 1 hour and under, drawn from 02:00 to 07:00. The line is how far London's longer side runs by 05:00 on half of sessions; the far edge of the zone is where it stops on three in four. Where a London zone sits inside a day zone, the day zone opens up around it, so the two shades never cover each other")
+bool   only15  = input.bool(true, "PDEQ and opens on 15m and under only", group = G_LOOK, tooltip = "On charts above 15 minutes only PDH, PDL and the move zones are drawn. Off = every level on every intraday chart")
+
+// == TOKENS ==
+bool  DARK   = color.r(chart.bg_color) + color.g(chart.bg_color) + color.b(chart.bg_color) < 384
+color INK    = DARK ? #FFFFFF : #000000
+color MUTE   = DARK ? #B2B5BE : #4A4A4A
+color PILL   = color.new(#787B86, 75)
+color HEAD   = color.new(#787B86, 88)
+color P_UP   = color.new(BULL, 55)
+color P_DN   = color.new(BEAR, 60)
+color NOFILL = color.new(#FFFFFF, 100)
+const string TZ = "America/New_York"
+
+const int   MAX_REACH = 4900
+float       ROW_SHARE = screen == "Phone" ? 0.043 : 0.024
+max_bars_back(time, 5000)
+
+// London, New York hours, and how many finished sessions its move is counted from.
+const int LD_FROM = 2
+const int LD_TO   = 5
+const int LD_HIDE = 7
+const int LD_KEEP = 120
+
+// What a day did against the day before it.
+const int BROKE_UP   = 0
+const int BROKE_DN   = 1
+const int SWEPT_H    = 2
+const int SWEPT_L    = 3
+const int INSIDE     = 4
+const int SWEPT_BOTH = 5
+
+// The days that followed one kind of day: range and longer side as a multiple of the expected range,
+// and whether the previous high and low were taken.
+type Book
+    array<float> rng
+    array<float> run
+    array<float> tookH
+    array<float> tookL
+
+// == HELPERS ==
+//@function Price at the chart's tick.
+//@param v (float) Price.
+//@returns (string) The price.
+f_px(float v) =>
+    na(v) ? "-" : str.tostring(v, format.mintick)
+
+//@function Points, whole numbers from 10 up.
+//@param v (float) Distance.
+//@returns (string) The distance.
+f_pts(float v) =>
+    na(v) ? "-" : v >= 10 ? str.tostring(math.round(v)) : str.tostring(v, format.mintick)
+
+//@function A share as a whole percentage.
+//@param v (float) Share, 0 to 1.
+//@returns (string) The percentage.
+f_pct(float v) =>
+    na(v) ? "?" : str.tostring(math.round(v * 100)) + "%"
+
+//@function What a day did against the day before. A close outside wins over a sweep of the other side.
+//@param h1 (float) The day's high.
+//@param l1 (float) The day's low.
+//@param c1 (float) The day's close.
+//@param h2 (float) High of the day before.
+//@param l2 (float) Low of the day before.
+//@returns (int) The kind of day.
+f_kind(float h1, float l1, float c1, float h2, float l2) =>
+    bool upTaken = h1 > h2
+    bool dnTaken = l1 < l2
+    switch
+        na(h2)              => int(na)
+        c1 > h2             => BROKE_UP
+        c1 < l2             => BROKE_DN
+        upTaken and dnTaken => SWEPT_BOTH
+        upTaken             => SWEPT_H
+        dnTaken             => SWEPT_L
+        => INSIDE
+
+//@function Which side a kind of day leans to.
+//@param kind (int) The kind of day.
+//@returns (int) 1 up, -1 down, 0 neither.
+f_lean(int kind) =>
+    switch kind
+        BROKE_UP => 1
+        SWEPT_L  => 1
+        BROKE_DN => -1
+        SWEPT_H  => -1
+        => 0
+
+//@function The expected range before the day type is counted in.
+//@param adr (float) ADR.
+//@param atr (float) ATR.
+//@returns (float) Points.
+f_base(float adr, float atr) =>
+    basis == "ADR" ? adr : basis == "ATR" ? atr : math.avg(adr, atr)
+
+//@function 1 when a ratio reads bigger than yesterday, -1 smaller, 0 similar.
+//@param ratio (float) Expected range over yesterday's range.
+//@returns (int) The call.
+f_call(float ratio) =>
+    na(ratio) ? int(na) : ratio >= 1 + band / 100.0 ? 1 : ratio <= 1 - band / 100.0 ? -1 : 0
+
+//@function A number for the trading week a bar belongs to, Monday to Sunday by trading day.
+//@returns (int) The week.
+f_week() =>
+    int(math.floor((time_tradingday / 86400000 + 3) / 7))
+
+//@function Adds a value to a store and keeps it at its cap.
+//@param store (array<float>) The store.
+//@param v (float) The value.
+//@returns (int) The store's size.
+f_add(array<float> store, float v) =>
+    store.push(v)
+    if store.size() > keepN
+        store.shift()
+    store.size()
+
+//@function Everything the read needs, on the daily. Each value uses finished days only, so it is fixed from
+// today's open. The call record is walk forward: each past day is called from the days before it.
+//@returns (tuple) ADR, ATR, yesterday's high, low, close and range, its size in ADRs, the day before's high and low, the kind
+// of day, the median range and longer side, its 75th percentile, both taken rates, the count, the call's record, then as they stood yesterday: the open of its week, of its month and of the month before, its week and its month.
+f_daily() =>
+    var array<Book> books = array.new<Book>()
+    var array<int>  recN  = array.new<int>(3, 0)
+    var array<int>  recUp = array.new<int>(3, 0)
+    if books.size() == 0
+        for i = 0 to 5
+            books.push(Book.new(rng = array.new<float>(), run = array.new<float>(), tookH = array.new<float>(), tookL = array.new<float>()))
+    int   wk = f_week()
+    int   mo = month(time_tradingday, "UTC")
+    var float wkO  = na
+    var float moO  = na
+    var float pmO  = na
+    if not na(wk[1]) and wk != wk[1]
+        wkO := open
+    if not na(mo[1]) and mo != mo[1]
+        pmO := moO
+        moO := open
+    float dayR = high - low
+    float adr  = ta.sma(dayR, adrLen)
+    float atr  = ta.atr(atrLen)
+    float base = f_base(adr, atr)
+    int   kind = f_kind(high, low, close, high[1], low[1])
+
+    // Yesterday as a result: called from the kind of day before it and the range expected at its open.
+    if not na(kind[2]) and not na(base[2]) and base[2] > 0
+        Book bk = books.get(kind[2])
+        if bk.rng.size() >= math.min(minN, keepN) and dayR[2] > 0
+            int slot = f_call(base[2] * bk.rng.median() / dayR[2]) + 1
+            recN.set(slot, recN.get(slot) + 1)
+            if dayR[1] > dayR[2]
+                recUp.set(slot, recUp.get(slot) + 1)
+        f_add(bk.rng, dayR[1] / base[2])
+        f_add(bk.run, math.max(high[1] - open[1], open[1] - low[1]) / base[2])
+        f_add(bk.tookH, high[1] > high[2] ? 1.0 : 0.0)
+        f_add(bk.tookL, low[1] < low[2] ? 1.0 : 0.0)
+
+    float medR = na
+    float medS = na
+    float farS = na
+    float pH   = na
+    float pL   = na
+    int   n    = 0
+    float recP = na
+    int   recC = 0
+    if not na(kind[1])
+        Book now = books.get(kind[1])
+        n := now.rng.size()
+        if n >= math.min(minN, keepN)
+            medR := now.rng.median()
+            medS := now.run.median()
+            farS := now.run.percentile_linear_interpolation(75)
+            pH   := now.tookH.avg()
+            pL   := now.tookL.avg()
+            int call = f_call(base[1] * medR / dayR[1])
+            if not na(call)
+                recC := recN.get(call + 1)
+                recP := recC > 0 ? recUp.get(call + 1) / float(recC) : na
+    [adr[1], atr[1], high[1], low[1], close[1], dayR[1], dayR[1] / adr[2], high[2], low[2], kind[1], medR, medS, farS, pH, pL, n, recP, recC, wkO[1], moO[1], pmO[1], wk[1], mo[1]]
+
+//@function London's move from its 02:00 open on hourly bars, as a multiple of the ADR it opened with.
+// Only finished sessions are counted, and each session is scored against the line it opened with.
+//@returns (tuple) The median longer side, its 75th percentile, how often the upper and the lower line were reached, the count,
+// then the newest day so far: its trading day, open, high and low.
+f_london() =>
+    var array<float> days = array.new<float>()
+    var array<float> runs = array.new<float>()
+    var array<float> hitU = array.new<float>()
+    var array<float> hitD = array.new<float>()
+    var float dO = na
+    var float dH = na
+    var float dL = na
+    var float o  = na
+    var float h  = na
+    var float l  = na
+    var float ad = na
+    var float ln = na
+    var float md = na
+    var float fr = na
+    var int   k  = 0
+    if timeframe.change("D")
+        if not na(dH)
+            days.push(dH - dL)
+            if days.size() > adrLen
+                days.shift()
+        dO := open
+        dH := high
+        dL := low
+    else if not na(dH)
+        dH := math.max(dH, high)
+        dL := math.min(dL, low)
+    int  hr  = hour(time, TZ)
+    bool in3 = hr >= LD_FROM and hr < LD_TO
+    if hr == LD_FROM and not in3[1]
+        o  := open
+        h  := high
+        l  := low
+        k  := 1
+        ad := days.size() == adrLen ? days.avg() : na
+        ln := md
+    else if in3 and not na(o)
+        h := math.max(h, high)
+        l := math.min(l, low)
+        k += 1
+    else if not in3 and not na(o)
+        if k == LD_TO - LD_FROM and ad > 0
+            if not na(ln)
+                hitU.push(h - o >= ln * ad ? 1.0 : 0.0)
+                hitD.push(o - l >= ln * ad ? 1.0 : 0.0)
+                if hitU.size() > LD_KEEP
+                    hitU.shift()
+                    hitD.shift()
+            runs.push(math.max(h - o, o - l) / ad)
+            if runs.size() > LD_KEEP
+                runs.shift()
+            if runs.size() >= minN
+                md := runs.median()
+                fr := runs.percentile_linear_interpolation(75)
+        o := na
+    [md, fr, hitU.avg(), hitD.avg(), runs.size(), time_tradingday, dO, dH, dL]
+
+// == DATA ==
+[adrV, atrV, pdH, pdL, pdC, pdR, pdX, olH, olL, kindV, medR, medS, farS, rateH, rateL, cnt, recP, recC, wkO1, moO1, pmO1, wkP, moP] = request.security(syminfo.tickerid, "D", f_daily(), lookahead = barmerge.lookahead_on)
+
+[ldM, ldF, ldU, ldD, ldN, tdDay, tdO, tdH, tdL] = request.security(syminfo.tickerid, "60", f_london(), lookahead = barmerge.lookahead_off)
+
+float expR  = f_base(adrV, atrV) * medR
+float ratio = pdR > 0 ? expR / pdR : na
+int   callV = f_call(ratio)
+int   lean  = f_lean(kindV)
+
+// == TODAY ==
+bool newDay = timeframe.change("D")
+var float dOpen = na
+//@variable History starts partway through this day, so its first candle is not the day's
+var bool  dCut  = false
+var float dHi   = na
+var float dLo   = na
+var int   dBar  = na
+var int   hiBar = na
+var int   loBar = na
+var int   pBar  = na
+var int   pHiB  = na
+var int   pLoB  = na
+var int   nyA   = na
+var int   nyB   = na
+var int   pNyA  = na
+var int   pNyB  = na
+if newDay or na(dOpen)
+    pBar  := dBar
+    pHiB  := hiBar
+    pLoB  := loBar
+    pNyA  := nyA
+    pNyB  := nyB
+    nyA   := na
+    nyB   := na
+    dOpen := open
+    dCut  := not newDay
+    dHi   := high
+    dLo   := low
+    dBar  := bar_index
+    hiBar := bar_index
+    loBar := bar_index
+else
+    if high > dHi
+        dHi   := high
+        hiBar := bar_index
+    if low < dLo
+        dLo   := low
+        loBar := bar_index
+int nyHr = hour(time, TZ)
+if timeframe.isintraday and nyHr >= 7 and nyHr < 17
+    nyA := nz(nyA, bar_index)
+    nyB := bar_index
+// The London lines are fixed from the 02:00 open, so nothing in the session moves them.
+bool ldIn = timeframe.isintraday and timeframe.in_seconds() <= 3600 and nyHr >= LD_FROM and nyHr < LD_TO
+var float ldO   = na
+var float ldNr  = na
+var float ldFr  = na
+var float ldHi  = na
+var float ldLo  = na
+var int   ldBar = na
+if newDay
+    ldO := na
+if ldIn and nyHr == LD_FROM and not ldIn[1] and bar_index > 0
+    ldO   := open
+    ldNr  := ldM * adrV
+    ldFr  := ldF * adrV
+    ldHi  := high
+    ldLo  := low
+    ldBar := bar_index
+else if ldIn and not na(ldO)
+    ldHi := math.max(ldHi, high)
+    ldLo := math.min(ldLo, low)
+bool ldOn = showLD and not na(ldO) and not na(ldNr) and nyHr >= LD_FROM and nyHr < LD_HIDE
+bool ldUp = ldHi >= ldO + ldNr
+bool ldDn = ldLo <= ldO - ldNr
+// History that starts partway through today misses the day's open and earlier extremes; the hourly candles have them.
+if barstate.islast and tdDay == time_tradingday and timeframe.in_seconds() <= 86400
+    dOpen := dCut ? tdO : dOpen
+    dHi   := math.max(dHi, tdH)
+    dLo   := math.min(dLo, tdL)
+
+int nyDay = dayofmonth(time, TZ)
+var float moPx  = na
+var int   moBar = na
+if timeframe.isintraday and nyDay != nyDay[1]
+    bool atMid = hour(time, TZ) == 0
+    moPx  := atMid ? open : na
+    moBar := atMid ? bar_index : na
+
+int wkNow = f_week()
+int moNow = month(time_tradingday, "UTC")
+// The first day of a week opens that week; the first day of a month moves last month's open back one.
+float woPx = not na(wkP) and wkNow != wkP ? dOpen : wkO1
+float pmPx = not na(moP) and moNow != moP ? moO1 : pmO1
+var int woBar = na
+var int mBar  = na
+var int pmBar = na
+if not na(wkNow[1]) and wkNow != wkNow[1]
+    woBar := bar_index
+if not na(moNow[1]) and moNow != moNow[1]
+    pmBar := mBar
+    mBar  := bar_index
+
+float base  = f_base(adrV, atrV)
+float upNr  = dOpen + base * medS
+float upFr  = dOpen + base * farS
+float dnNr  = dOpen - base * medS
+float dnFr  = dOpen - base * farS
+float todR  = dHi - dLo
+bool  hTook = dHi > pdH
+bool  lTook = dLo < pdL
+bool  upHit = dHi >= upNr
+bool  dnHit = dLo <= dnNr
+bool  woNear = farX == 0 or math.abs(dOpen - woPx) <= farX * adrV
+bool  pmNear = farX == 0 or math.abs(dOpen - pmPx) <= farX * adrV
+
+// == WORDS ==
+//@function The kind of day in one or two words.
+//@param kind (int) The kind of day.
+//@returns (string) The name.
+f_kindName(int kind) =>
+    switch kind
+        BROKE_UP   => "BROKE UP"
+        BROKE_DN   => "BROKE DOWN"
+        SWEPT_H    => "SWEPT HIGH"
+        SWEPT_L    => "SWEPT LOW"
+        INSIDE     => "INSIDE"
+        SWEPT_BOTH => "SWEPT BOTH"
+        => "?"
+
+//@function The trend a kind of day points to.
+//@param side (int) 1 up, -1 down, 0 neither.
+//@returns (string) The words.
+f_trend(int side) =>
+    side == 1 ? "TREND ↑" : side == -1 ? "TREND ↓" : "X TREND"
+
+//@function What the kind of day means, in one sentence.
+//@param kind (int) The kind of day.
+//@returns (string) The sentence.
+f_kindTip(int kind) =>
+    switch kind
+        BROKE_UP   => "Closed above the high of the day before."
+        BROKE_DN   => "Closed below the low of the day before."
+        SWEPT_H    => "Traded above the high of the day before and closed back inside."
+        SWEPT_L    => "Traded below the low of the day before and closed back inside."
+        INSIDE     => "Stayed inside the range of the day before: neither side was taken."
+        SWEPT_BOTH => "Traded through both sides of the day before and closed back inside."
+        => "Not enough daily history."
+
+// == DRAWING ==
+var array<line>  lns = array.new<line>()
+var array<label> lbs = array.new<label>()
+var array<box>   bxs = array.new<box>()
+
+//@variable The price range of the last 200 closed candles, about what the chart shows
+float seenR = (ta.highest(high, 100) - ta.lowest(low, 100))[1]
+
+//@function The moves of one run of close names, in half rows, up positive, with as many as possible left on their lines.
+//@param d (array<int>) Half rows each name needs below the one above it, negative when it has room to spare
+//@param a (int) First name of the run
+//@param b (int) Last name of the run
+//@returns (array<int>) Half rows to move each name of the run
+runMoves(array<int> d, int a, int b) =>
+    array<int> down = array.new<int>()
+    int s = 0
+    for k = a to b
+        s += k == a ? 0 : d.get(k)
+        down.push(s)
+    int n   = down.size()
+    array<int> so = down.copy()
+    so.sort()
+    int mid = int(math.floor((so.get(int((n - 1) / 2)) + so.get(int(n / 2)) + 1) / 2.0))
+    array<int> mv = array.new<int>()
+    for v in down
+        mv.push(mid - v)
+    mv
+
+//@function How far each name moves to clear its neighbours, in half rows of text, up positive. A name with room stays
+// on its line; one without moves the fewest half rows that clear it. Text rows keep their size at any zoom.
+//@param ys (array<float>) Prices, highest first
+//@param rowH (float) The height of one row of names in price
+//@returns (array<int>) Half rows to move each name
+nameRows(array<float> ys, float rowH) =>
+    array<int> d  = array.new<int>()
+    array<int> st = array.new<int>()
+    for [k, y] in ys
+        d.push(k == 0 ? 0 : int(math.ceil(2 * (1 - (ys.get(k - 1) - y) / rowH))))
+        st.push(k)
+        while st.size() > 1
+            int   f  = st.last()
+            array<int> up = runMoves(d, st.get(st.size() - 2), f - 1)
+            array<int> dn = runMoves(d, f, k)
+            if ys.get(f - 1) - ys.get(f) + (up.last() - dn.first()) * 0.5 * rowH >= rowH
+                break
+            st.pop()
+    array<int> out = array.new<int>()
+    for [i, a] in st
+        int b = i == st.size() - 1 ? ys.size() - 1 : st.get(i + 1) - 1
+        out.concat(runMoves(d, a, b))
+    out
+
+//@function A name moved by half rows, with blank rows under it (up) or over it (down).
+//@param t (string) The name
+//@param hr (int) Half rows, up positive
+//@returns (string) The text to print
+rowText(string t, int hr) =>
+    string s = t
+    if hr != 0
+        for i = 1 to math.abs(hr)
+            s := hr > 0 ? s + "\n " : " \n" + s
+    s
+
+//@function Shades a day zone, opened up around the London zones from the bar they start on.
+//@param x1 (int) Left bar.
+//@param x2 (int) Right bar.
+//@param xc (int) Bar the London zones start on, na when there are none.
+//@param t (float) Zone top.
+//@param b (float) Zone bottom.
+//@param cuts (array<float>) Top and bottom of each London zone, highest zone first.
+//@param c (color) Fill.
+//@returns (bool) True.
+f_shade(int x1, int x2, int xc, float t, float b, array<float> cuts, color c) =>
+    bool hit = false
+    if not na(xc) and cuts.size() > 1
+        for i = 0 to cuts.size() - 2 by 2
+            if cuts.get(i) > b and cuts.get(i + 1) < t
+                hit := true
+    if not hit
+        bxs.push(box.new(x1, t, x2, b, border_color = NOFILL, border_width = 0, bgcolor = c))
+    else
+        if xc > x1
+            bxs.push(box.new(x1, t, xc, b, border_color = NOFILL, border_width = 0, bgcolor = c))
+        float edge = t
+        for i = 0 to cuts.size() - 2 by 2
+            float ct = cuts.get(i)
+            float cb = cuts.get(i + 1)
+            if ct > b and cb < t
+                if edge - ct >= syminfo.mintick
+                    bxs.push(box.new(math.max(xc, x1), edge, x2, ct, border_color = NOFILL, border_width = 0, bgcolor = c))
+                edge := math.min(edge, cb)
+        if edge - b >= syminfo.mintick
+            bxs.push(box.new(math.max(xc, x1), edge, x2, b, border_color = NOFILL, border_width = 0, bgcolor = c))
+    true
+
+if barstate.islast
+    for l in lns
+        line.delete(l)
+    for l in lbs
+        label.delete(l)
+    for b in bxs
+        box.delete(b)
+    lns.clear()
+    lbs.clear()
+    bxs.clear()
+
+if barstate.islast and timeframe.isintraday and not na(pdH)
+    int xN    = bar_index + runway
+    int first = math.max(dBar, bar_index - MAX_REACH)
+    bool nyOn  = showNY and not na(pNyA) and pNyB >= bar_index - MAX_REACH
+    int  nyL   = math.max(pNyA, bar_index - MAX_REACH)
+    // On a seconds chart the box can start inside the New York hours. The two words then share its height.
+    bool split = nyOn and showBox and not na(pBar) and pNyA <= math.max(pBar, bar_index - MAX_REACH) + 2
+    if nyOn
+        bxs.push(box.new(nyL, pdH, pNyB + 1, pdL, border_color = NOFILL, border_width = 0, bgcolor = nyCol))
+    if showBox and not na(pBar)
+        color wm = color.new(#787B86, 93)
+        int   boxL = math.max(pBar, bar_index - MAX_REACH)
+        // The word sits before the New York shade when there is room, so the shade never covers it.
+        int   wmR  = showNY and not na(pNyA) and pNyA > boxL + 2 ? pNyA : first
+        bxs.push(box.new(boxL, pdH, first, pdL, border_color = NOFILL, border_width = 0, bgcolor = color.new(#787B86, shadeTr)))
+        // The word inside is a watermark: faint on purpose, sized by the box so it stays inside.
+        bxs.push(box.new(boxL, pdH, wmR, split ? math.avg(pdH, pdL) : pdL, border_color = NOFILL, border_width = 0, bgcolor = NOFILL, text = showLbl ? f_trend(lean) : "", text_color = wm, text_size = size.auto, text_halign = text.align_center, text_valign = text.align_center)) // style-ok: STYLE04
+    // The New York name is a watermark in its own zone, drawn over both shades. That zone is the darker one, so the
+    // name is a little stronger than the word beside it to look as faint.
+    if nyOn and showLbl
+        bxs.push(box.new(nyL, split ? math.avg(pdH, pdL) : pdH, pNyB + 1, pdL, border_color = NOFILL, border_width = 0, bgcolor = NOFILL, text = "NY", text_color = color.new(nyCol, 90), text_size = size.auto, text_halign = text.align_center, text_valign = text.align_center)) // style-ok: STYLE04
+    bool mv = showMv and not na(medS)
+    int          ldX  = ldOn ? math.max(ldBar, first) : na
+    array<float> cuts = ldOn ? array.from(ldO + ldFr, ldO + ldNr, ldO - ldNr, ldO - ldFr) : array.new<float>()
+    if mv
+        f_shade(first, xN, ldX, upFr, upNr, cuts, color.new(lean == 1 ? BULL : #787B86, shadeTr))
+        f_shade(first, xN, ldX, dnNr, dnFr, cuts, color.new(lean == -1 ? BEAR : #787B86, shadeTr))
+    if ldOn
+        bxs.push(box.new(ldX, ldO + ldFr, xN, ldO + ldNr, border_color = NOFILL, border_width = 0, bgcolor = color.new(ldCol, 85)))
+        bxs.push(box.new(ldX, ldO - ldNr, xN, ldO - ldFr, border_color = NOFILL, border_width = 0, bgcolor = color.new(ldCol, 85)))
+
+    array<float>  ys = array.new<float>()
+    array<string> ns = array.new<string>()
+    array<int>    x1 = array.new<int>()
+    array<color>  cs = array.new<color>()
+    array<string> st = array.new<string>()
+    array<string> tp = array.new<string>()
+    string rated = na(rateH) ? "" : " Over " + str.tostring(cnt) + " past days that followed a day like yesterday, "
+    if showPD
+        ys.push(pdH)
+        ns.push("PDH")
+        x1.push(nz(pHiB, first))
+        cs.push(lean == 1 ? BULL : INK)
+        st.push(hTook ? line.style_dotted : line.style_solid)
+        tp.push("Previous day high " + f_px(pdH) + (hTook ? ", taken today." : ", not taken yet today.") + (rated == "" ? "" : rated + f_pct(rateH) + " took it."))
+        ys.push(pdL)
+        ns.push("PDL")
+        x1.push(nz(pLoB, first))
+        cs.push(lean == -1 ? BEAR : INK)
+        st.push(lTook ? line.style_dotted : line.style_solid)
+        tp.push("Previous day low " + f_px(pdL) + (lTook ? ", taken today." : ", not taken yet today.") + (rated == "" ? "" : rated + f_pct(rateL) + " took it."))
+    bool lvOn = not only15 or timeframe.in_seconds() <= 900
+    if showEQ and lvOn
+        ys.push(math.avg(pdH, pdL))
+        ns.push("PDEQ")
+        x1.push(nz(pBar, first))
+        cs.push(MUTE)
+        st.push(line.style_dotted)
+        tp.push("Equilibrium " + f_px(math.avg(pdH, pdL)) + ": halfway from " + f_px(pdL) + " to " + f_px(pdH) + ".")
+    if showDO and lvOn
+        ys.push(dOpen)
+        ns.push("D OPEN")
+        x1.push(first)
+        cs.push(MUTE)
+        st.push(line.style_dotted)
+        tp.push("Day open " + f_px(dOpen) + ". The move zones are measured from here.")
+    if showMO and lvOn and not na(moPx)
+        ys.push(moPx)
+        ns.push("12AM")
+        x1.push(moBar)
+        cs.push(MUTE)
+        st.push(line.style_dotted)
+        tp.push("Midnight open " + f_px(moPx) + ", 00:00 New York.")
+    if showWO and lvOn and not na(woPx) and woNear
+        ys.push(woPx)
+        ns.push("W OPEN")
+        x1.push(nz(woBar, 0))
+        cs.push(MUTE)
+        st.push(line.style_dotted)
+        tp.push("Week open " + f_px(woPx) + ".")
+    if showPMO and lvOn and not na(pmPx) and pmNear
+        ys.push(pmPx)
+        ns.push("PMO")
+        x1.push(nz(pmBar, 0))
+        cs.push(MUTE)
+        st.push(line.style_dotted)
+        tp.push("Previous month open " + f_px(pmPx) + ".")
+    if mv
+        string sums = str.tostring(medS, "0.00") + " x " + f_pts(base)
+        string far  = str.tostring(farS, "0.00") + " x " + f_pts(base)
+        ys.push(upNr)
+        ns.push("MOVE +")
+        x1.push(first)
+        cs.push(lean == 1 ? BULL : INK)
+        st.push(upHit ? line.style_dotted : line.style_dashed)
+        tp.push("Open " + f_px(dOpen) + " + " + sums + " = " + f_px(upNr) + ". Zone runs to + " + far + " = " + f_px(upFr) + ". If today's longer side is up, half of days like this got to the line and one in four ran past the zone.")
+        ys.push(dnNr)
+        ns.push("MOVE -")
+        x1.push(first)
+        cs.push(lean == -1 ? BEAR : INK)
+        st.push(dnHit ? line.style_dotted : line.style_dashed)
+        tp.push("Open " + f_px(dOpen) + " - " + sums + " = " + f_px(dnNr) + ". Zone runs to - " + far + " = " + f_px(dnFr) + ". If today's longer side is down, half of days like this got to the line and one in four ran past the zone.")
+
+    if ldOn
+        string cntd = " Over " + str.tostring(ldN) + " sessions the longer side reached its line on about half and passed the zone on one in four; "
+        string near = str.tostring(ldNr / adrV, "0.00") + " x ADR " + f_pts(adrV) + " = "
+        ys.push(ldO + ldNr)
+        ns.push("LDN +")
+        x1.push(ldBar)
+        cs.push(INK)
+        st.push(ldUp ? line.style_dotted : line.style_dashed)
+        tp.push("London 02:00 open " + f_px(ldO) + " + " + near + f_px(math.round_to_mintick(ldO + ldNr)) + ". Zone runs to " + f_px(math.round_to_mintick(ldO + ldFr)) + "." + cntd + "this side alone reached it on " + f_pct(ldU) + ".")
+        ys.push(ldO - ldNr)
+        ns.push("LDN -")
+        x1.push(ldBar)
+        cs.push(INK)
+        st.push(ldDn ? line.style_dotted : line.style_dashed)
+        tp.push("London 02:00 open " + f_px(ldO) + " - " + near + f_px(math.round_to_mintick(ldO - ldNr)) + ". Zone runs to " + f_px(math.round_to_mintick(ldO - ldFr)) + "." + cntd + "this side alone reached it on " + f_pct(ldD) + ".")
+
+    int n = ys.size()
+    if n > 0
+        if showPx
+            for i = 0 to n - 1
+                ns.set(i, ns.get(i) + " " + f_px(ys.get(i)))
+        // One text row is a share of the last 100 closed candles' range, so no tick, scroll or zoom moves a name.
+        float rowH = math.max(nz(seenR) * ROW_SHARE * TXT / 10.0, syminfo.mintick)
+        // Names at one price share a row, three spaces apart, on the first one's line.
+        array<int>   byY = ys.sort_indices(order.descending)
+        array<int>   own = array.new<int>()
+        array<float> hy  = array.new<float>()
+        for i in byY
+            if own.size() > 0 and math.abs(ys.get(i) - ys.get(own.last())) < syminfo.mintick * 0.5
+                ns.set(own.last(), ns.get(own.last()) + "   " + ns.get(i))
+                tp.set(own.last(), tp.get(own.last()) + "\n" + tp.get(i))
+            else
+                own.push(i)
+                hy.push(ys.get(i))
+        // Every line runs whole to one end; names closer than a row stack one above the other just past it.
+        array<int> mvR = nameRows(hy, rowH)
+        for i = 0 to n - 1
+            float y = ys.get(i)
+            lns.push(line.new(math.max(x1.get(i), bar_index - MAX_REACH), y, xN, y, color = cs.get(i), style = st.get(i), width = 1))
+        if showLbl
+            for [k, i] in own
+                lbs.push(label.new(xN, ys.get(i), rowText(ns.get(i), mvR.get(k)), style = label.style_label_left, color = NOFILL, textcolor = INK, size = TXT, text_font_family = font.family_monospace, tooltip = tp.get(i)))
+
+// == TABLE ==
+string tPos = tblPos == "Middle Right" ? position.middle_right : tblPos == "Bottom Right" ? position.bottom_right : position.top_right
+bool tblOn = showTbl and screen == "PC" and timeframe.in_seconds() <= 86400
+var table tb = tblOn ? table.new(tPos, 2, 13, frame_width = 0, border_width = 0) : na
+
+//@function One table row: a name and its value on one fill.
+//@param r (int) Row.
+//@param nm (string) Name.
+//@param v (string) Value.
+//@param fill (color) Fill.
+//@param tip (string) Tooltip.
+//@returns (int) The next row.
+f_row(int r, string nm, string v, color fill, string tip) =>
+    table.cell(tb, 0, r, nm, text_color = INK, bgcolor = fill, text_size = TXT + 2, text_halign = text.align_left, text_font_family = font.family_monospace, tooltip = tip)
+    table.cell(tb, 1, r, v, text_color = INK, bgcolor = fill, text_size = TXT + 2, text_halign = text.align_right, text_font_family = font.family_monospace, tooltip = tip)
+    r + 1
+
+if barstate.islast and tblOn and not na(pdH)
+    table.clear(tb, 0, 0, 1, 12)
+    string like = str.tostring(cnt) + " past days that followed a " + f_kindName(kindV) + " day"
+    string few  = "Only " + like + ". The read needs " + str.tostring(math.min(minN, keepN)) + "."
+    bool   ok   = not na(medR)
+    int r = f_row(0, "PD", f_kindName(kindV), lean == 1 ? P_UP : lean == -1 ? P_DN : PILL, f_kindTip(kindV) + "\nYesterday: high " + f_px(pdH) + ", low " + f_px(pdL) + ", close " + f_px(pdC) + ".\nThe day before: high " + f_px(olH) + ", low " + f_px(olL) + ".")
+    table.cell_set_text_formatting(tb, 0, 0, text.format_bold)
+    table.cell_set_text_formatting(tb, 1, 0, text.format_bold)
+    r := f_row(r, "SIZE", na(pdX) ? "?" : str.tostring(pdX, "0.00") + " ADR", HEAD, "Yesterday's range " + f_pts(pdR) + " against the ADR it opened with.")
+    r := f_row(r, "ADR|ATR", f_pts(adrV) + "|" + f_pts(atrV), HEAD, "ADR " + str.tostring(adrLen) + " days: " + f_pts(adrV) + " points. ATR " + str.tostring(atrLen) + " days: " + f_pts(atrV) + " points.")
+    string word = callV == 1 ? "EXPAND" : callV == -1 ? "CONTRACT" : "SIMILAR"
+    string rec  = na(recP) ? "" : "\nOf " + str.tostring(recC) + " past days read " + word + ", " + f_pct(recP) + " had a bigger range than the day before."
+    r := f_row(r, "READ", ok ? word + " " + str.tostring(ratio, "0.0") + "x" : "?", not ok ? PILL : callV == 1 ? P_UP : callV == -1 ? P_DN : PILL, ok ? "Expected range " + f_pts(expR) + " / yesterday's " + f_pts(pdR) + " = " + str.tostring(ratio, "0.00") + "x. Size only, not direction." + rec : few)
+    r := f_row(r, "RANGE", f_pts(todR) + "/" + (ok ? f_pts(expR) : "?"), ok and todR >= expR ? P_UP : PILL, ok ? "Today so far / expected. Expected = " + f_pts(base) + " x " + str.tostring(medR, "0.00") + " = " + f_pts(expR) + ", the middle result of " + like + "." : few)
+    r := f_row(r, "PDH", f_pct(rateH) + (hTook ? " ✓" : " ×"), hTook ? P_UP : PILL, ok ? f_pct(rateH) + " of " + like + " took the previous high. " + (hTook ? "Taken today." : "Not taken yet today.") : few)
+    r := f_row(r, "PDL", f_pct(rateL) + (lTook ? " ✓" : " ×"), lTook ? P_DN : PILL, ok ? f_pct(rateL) + " of " + like + " took the previous low. " + (lTook ? "Taken today." : "Not taken yet today.") : few)
+    if ok and timeframe.isintraday
+        r := f_row(r, "MOVE +", f_px(math.round_to_mintick(upNr)) + (upHit ? " ✓" : " ×"), upHit ? P_UP : PILL, "Zone " + f_px(math.round_to_mintick(upNr)) + " to " + f_px(math.round_to_mintick(upFr)) + ", from the day open " + f_px(dOpen) + ".")
+        r := f_row(r, "MOVE -", f_px(math.round_to_mintick(dnNr)) + (dnHit ? " ✓" : " ×"), dnHit ? P_DN : PILL, "Zone " + f_px(math.round_to_mintick(dnNr)) + " to " + f_px(math.round_to_mintick(dnFr)) + ", from the day open " + f_px(dOpen) + ".")
+    if timeframe.isintraday and timeframe.in_seconds() <= 3600 and showLD and not na(ldM)
+        r := f_row(r, "LDN", f_pts(ldM * adrV) + "|" + f_pts(ldF * adrV), HEAD, "Points London's longer side runs from the 02:00 open by 05:00: half of sessions reach the first, one in four pass the second. From " + str.tostring(ldN) + " sessions. One side alone: up " + f_pct(ldU) + ", down " + f_pct(ldD) + ".")
+    if timeframe.isintraday and showWO and not na(woPx)
+        r := f_row(r, "W OPEN", f_px(woPx), HEAD, "This week's open. Price is " + f_pts(math.abs(close - woPx)) + " points " + (close >= woPx ? "above" : "below") + " it.")
+    if timeframe.isintraday and showPMO and not na(pmPx)
+        r := f_row(r, "PMO", f_px(pmPx), HEAD, "The previous month's open. Price is " + f_pts(math.abs(close - pmPx)) + " points " + (close >= pmPx ? "above" : "below") + " it.")
+
+// == ALERTS ==
+alertcondition(hTook and (newDay or not hTook[1]) and timeframe.isintraday, "PDH taken", "{{ticker}}: previous day high taken")
+alertcondition(lTook and (newDay or not lTook[1]) and timeframe.isintraday, "PDL taken", "{{ticker}}: previous day low taken")
+alertcondition(upHit and (newDay or not upHit[1]) and timeframe.isintraday, "Move + reached", "{{ticker}}: reached the expected move above the day open")
+alertcondition(dnHit and (newDay or not dnHit[1]) and timeframe.isintraday, "Move - reached", "{{ticker}}: reached the expected move below the day open")
+
+plot(expR, "Expected range", display = display.data_window)
+plot(ratio, "Expected / yesterday", display = display.data_window)
+plot(rateH, "PDH taken rate", display = display.data_window)
+plot(rateL, "PDL taken rate", display = display.data_window)
+plot(recP, "Read record", display = display.data_window)
+plot(kindV, "Kind of day", display = display.data_window)
+plot(upNr, "Move +", display = display.data_window)
+plot(dnNr, "Move -", display = display.data_window)
+plot(woPx, "Week open", display = display.data_window)
+plot(ldM, "London line (x ADR)", display = display.data_window)
+plot(ldF, "London far (x ADR)", display = display.data_window)
+plot(ldN, "London sessions", display = display.data_window)
+plot(ldO + ldNr, "London +", display = display.data_window)
+plot(ldO - ldNr, "London -", display = display.data_window)
+plot(pmPx, "Previous month open", display = display.data_window)

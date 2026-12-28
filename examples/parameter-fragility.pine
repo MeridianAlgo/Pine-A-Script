@@ -1,0 +1,139 @@
+//@version=6
+// Taught to Trade - Parameter Fragility
+//
+// Queue item #5. The original TV_GROWTH_PLAN queue (Backtest Integrity Scanner,
+// Regime Tercile Dashboard, Cost Hurdle, Sample Size Panel) is exhausted; this
+// fills the suite's remaining logical gap.
+//
+// Every one of our own script descriptions says some version of "if changing the
+// length by a couple of bars destroys the result, you found a coincidence, not an
+// edge". Until now we had no tool that measures it.
+//
+// This takes one moving-average length, builds four neighbours either side of it,
+// and reports how often all five agree on whether price is above or below. A
+// parameter whose neighbours disagree constantly is not a setting you tuned. It is
+// a coin you flipped.
+//
+// All series maths at top level. No buy/sell signals. Nothing repaints.
+indicator("Taught to Trade - Parameter Fragility", shorttitle = "TT FRAGILE", overlay = true)
+
+// ─────────────────────────────── Inputs ───────────────────────────────
+grpP = "Parameter under test"
+maType  = input.string("SMA", "Moving average", options = ["SMA", "EMA"], group = grpP)
+baseLen = input.int(20, "Base length", minval = 3, maxval = 400, group = grpP,
+     tooltip = "The length you actually use. The four neighbours are built from it.")
+stepLen = input.int(2, "Step either side", minval = 1, maxval = 50, group = grpP,
+     tooltip = "How far apart the neighbours sit. Small is the honest test: if a two-bar change flips the answer, the setting was never real.")
+
+grpS = "Sample"
+lookback = input.int(500, "Sample window (bars)", minval = 60, maxval = 1000, group = grpS)
+fragileAt = input.float(80.0, "Call it fragile below this agreement %", minval = 10.0, maxval = 99.0, step = 5.0, group = grpS)
+
+grpV = "Chart"
+showBase = input.bool(true, "Plot the base length", group = grpV)
+markDisagree = input.bool(true, "Shade bars where the five disagree", group = grpV)
+
+grpT = "Table"
+posIn = input.string("Bottom left", "Position", options = ["Top right", "Top left", "Bottom right", "Bottom left"], group = grpT)
+szIn  = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = grpT)
+
+// ─────────────────────────────── The five lengths ───────────────────────────────
+l1 = math.max(2, baseLen - 2 * stepLen)
+l2 = math.max(2, baseLen - stepLen)
+l3 = baseLen
+l4 = baseLen + stepLen
+l5 = baseLen + 2 * stepLen
+
+f_ma(int len) =>
+    s = ta.sma(close, len)
+    e = ta.ema(close, len)
+    maType == "EMA" ? e : s
+
+m1 = f_ma(l1)
+m2 = f_ma(l2)
+m3 = f_ma(l3)
+m4 = f_ma(l4)
+m5 = f_ma(l5)
+
+// 0 means "not enough history yet", so it never counts as agreement or disagreement.
+f_state(float m) => na(m) ? 0 : close > m ? 1 : -1
+
+s1 = f_state(m1)
+s2 = f_state(m2)
+s3 = f_state(m3)
+s4 = f_state(m4)
+s5 = f_state(m5)
+
+defined = s1 != 0 and s2 != 0 and s3 != 0 and s4 != 0 and s5 != 0
+allAgree = defined and s1 == s3 and s2 == s3 and s4 == s3 and s5 == s3
+
+// ─────────────────────────────── Measurement, all top level ───────────────────────────────
+cntDef   = math.sum(defined ? 1 : 0, lookback)
+cntAgree = math.sum(allAgree ? 1 : 0, lookback)
+
+d1 = math.sum(defined and s1 != s3 ? 1 : 0, lookback)
+d2 = math.sum(defined and s2 != s3 ? 1 : 0, lookback)
+d4 = math.sum(defined and s4 != s3 ? 1 : 0, lookback)
+d5 = math.sum(defined and s5 != s3 ? 1 : 0, lookback)
+
+flipsBase = math.sum(defined and defined[1] and s3 != s3[1] ? 1 : 0, lookback)
+
+f_safe(float num, float den) => den > 0 ? num / den : na
+f_pc(float v) => na(v) ? "-" : str.tostring(v, "#.#") + "%"
+
+agreePct = f_safe(cntAgree * 100.0, cntDef)
+d1Pct = f_safe(d1 * 100.0, cntDef)
+d2Pct = f_safe(d2 * 100.0, cntDef)
+d4Pct = f_safe(d4 * 100.0, cntDef)
+d5Pct = f_safe(d5 * 100.0, cntDef)
+flipPer100 = f_safe(flipsBase * 100.0, cntDef)
+
+isFragile = not na(agreePct) and agreePct < fragileAt
+verdict = na(agreePct) ? "not enough history" : isFragile ? "Fragile" : "Holds up"
+
+// ─────────────────────────────── Chart ───────────────────────────────
+plot(showBase ? m3 : na, title = "Base length", color = color.new(#2F6FED, 0), linewidth = 2)
+bgcolor(markDisagree and defined and not allAgree ? color.new(#B26A00, 88) : na, title = "Disagreement shading")
+
+// ─────────────────────────────── Table ───────────────────────────────
+tblPos = posIn == "Top left" ? position.top_left : posIn == "Bottom right" ? position.bottom_right : posIn == "Bottom left" ? position.bottom_left : position.top_right
+tblSz  = szIn == "Tiny" ? size.tiny : szIn == "Normal" ? size.normal : size.small
+
+bgCol   = color.new(#0E1526, 10)
+txtCol  = color.new(#E6EAF2, 0)
+hdrCol  = color.new(#2F6FED, 0)
+badCol  = color.new(#B3261E, 25)
+okCol   = color.new(#2E7D32, 25)
+warnCol = color.new(#B26A00, 25)
+
+var table t = table.new(tblPos, 2, 9, border_width = 1, border_color = color.new(#2F6FED, 70))
+
+f_l(int r, string s, color bc) => table.cell(t, 0, r, s, text_color = txtCol, text_size = tblSz, text_halign = text.align_left, bgcolor = bc)
+f_v(int r, string s, color bc) => table.cell(t, 1, r, s, text_color = txtCol, text_size = tblSz, text_halign = text.align_right, bgcolor = bc)
+
+if barstate.islast
+    table.cell(t, 0, 0, "PARAMETER FRAGILITY", text_color = color.white, text_size = tblSz, text_halign = text.align_left, bgcolor = hdrCol)
+    table.cell(t, 1, 0, maType + " " + str.tostring(l3), text_color = color.white, text_size = tblSz, text_halign = text.align_right, bgcolor = hdrCol)
+    f_l(1, "Lengths compared", bgCol)
+    f_v(1, str.tostring(l1) + " " + str.tostring(l2) + " " + str.tostring(l3) + " " + str.tostring(l4) + " " + str.tostring(l5), bgCol)
+    f_l(2, "All five agree", bgCol)
+    f_v(2, f_pc(agreePct), isFragile ? badCol : okCol)
+    f_l(3, "Verdict", bgCol)
+    f_v(3, verdict, isFragile ? badCol : okCol)
+    f_l(4, "Length " + str.tostring(l1) + " disagrees", bgCol)
+    f_v(4, f_pc(d1Pct), bgCol)
+    f_l(5, "Length " + str.tostring(l2) + " disagrees", bgCol)
+    f_v(5, f_pc(d2Pct), bgCol)
+    f_l(6, "Length " + str.tostring(l4) + " disagrees", bgCol)
+    f_v(6, f_pc(d4Pct), bgCol)
+    f_l(7, "Length " + str.tostring(l5) + " disagrees", bgCol)
+    f_v(7, f_pc(d5Pct), bgCol)
+    f_l(8, "Base flips per 100 bars", bgCol)
+    f_v(8, f_pc(flipPer100), na(flipPer100) ? bgCol : flipPer100 > 15.0 ? warnCol : bgCol)
+
+// ─────────────────────────────── Alerts (user-configured only) ───────────────────────────────
+alertcondition(isFragile, title = "Parameter is fragile on this chart",
+     message = "Parameter Fragility: the five neighbouring lengths disagree more often than the configured threshold on this chart.")
+alertcondition(defined and not allAgree and allAgree[1],
+     title   = "The five lengths have started disagreeing",
+     message = "Parameter Fragility: neighbouring lengths that had been in agreement have started to disagree on this chart.")

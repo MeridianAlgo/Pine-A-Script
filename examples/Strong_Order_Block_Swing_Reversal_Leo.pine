@@ -1,0 +1,326 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Leo-Anderson
+
+
+ //@version=6
+indicator("Strong Order Block Swing Reversal [Leo]", overlay=true, max_boxes_count=30, max_lines_count=30, max_labels_count=50)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// INPUT SETTINGS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+swingLen = input.int(5, "Swing Length", minval=2)
+obLookback = input.int(15, "Order Block Search", minval=3)
+atrLen = input.int(14, "ATR Length")
+
+tp1Mult = input.float(1.0, "TP1 ATR Multiplier", step=0.1)
+tp2Mult = input.float(1.8, "TP2 ATR Multiplier", step=0.1)
+tp3Mult = input.float(2.8, "TP3 ATR Multiplier", step=0.1)
+
+zoneExtend = input.int(40, "Zone Extension", minval=5)
+targetExtend = input.int(15, "Target Line Extension", minval=3)
+
+showEMA = input.bool(true, "Show EMA 200")
+showDashboard = input.bool(true, "Show Dashboard")
+showTargets = input.bool(true, "Show Automatic Targets")
+showDemandSupply = input.bool(true, "Show Demand & Supply Zones")
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CORE CALCULATIONS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+atr = ta.atr(atrLen)
+ema200 = ta.ema(close, 200)
+
+plot(showEMA ? ema200 : na, "EMA 200", color=color.orange, linewidth=2)
+
+swingHigh = ta.pivothigh(high, swingLen, swingLen)
+swingLow = ta.pivotlow(low, swingLen, swingLen)
+
+var float lastHigh = na
+var float lastLow = na
+
+var bool highBroken = false
+var bool lowBroken = false
+
+if not na(swingHigh)
+    lastHigh := swingHigh
+    highBroken := false
+
+if not na(swingLow)
+    lastLow := swingLow
+    lowBroken := false
+
+bullBreak = not na(lastHigh) and close > lastHigh and not highBroken and barstate.isconfirmed
+bearBreak = not na(lastLow) and close < lastLow and not lowBroken and barstate.isconfirmed
+
+if bullBreak
+    highBroken := true
+
+if bearBreak
+    lowBroken := true
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// DEMAND & SUPPLY ZONES
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+var box demandBox = na
+var box supplyBox = na
+
+var float demandTop = na
+var float demandBottom = na
+var float supplyTop = na
+var float supplyBottom = na
+
+// DEMAND ZONE FROM CONFIRMED SWING LOW
+if not na(swingLow) and showDemandSupply
+    demandBottom := low[swingLen]
+    demandTop := math.max(open[swingLen], close[swingLen])
+
+    if not na(demandBox)
+        box.delete(demandBox)
+
+    demandBox := box.new(
+         left=bar_index-swingLen,
+         top=demandTop,
+         right=bar_index+zoneExtend,
+         bottom=demandBottom,
+         bgcolor=color.new(color.lime, 84),
+         border_color=color.lime,
+         border_width=2
+         )
+
+// SUPPLY ZONE FROM CONFIRMED SWING HIGH
+if not na(swingHigh) and showDemandSupply
+    supplyTop := high[swingLen]
+    supplyBottom := math.min(open[swingLen], close[swingLen])
+
+    if not na(supplyBox)
+        box.delete(supplyBox)
+
+    supplyBox := box.new(
+         left=bar_index-swingLen,
+         top=supplyTop,
+         right=bar_index+zoneExtend,
+         bottom=supplyBottom,
+         bgcolor=color.new(color.red, 84),
+         border_color=color.red,
+         border_width=2
+         )
+
+// EXTEND ZONES
+if showDemandSupply
+    if not na(demandBox)
+        box.set_right(demandBox, bar_index+zoneExtend)
+
+    if not na(supplyBox)
+        box.set_right(supplyBox, bar_index+zoneExtend)
+
+// INVALIDATE BROKEN ZONES
+if not na(demandBox) and close < demandBottom
+    box.delete(demandBox)
+    demandBox := na
+    demandTop := na
+    demandBottom := na
+
+if not na(supplyBox) and close > supplyTop
+    box.delete(supplyBox)
+    supplyBox := na
+    supplyTop := na
+    supplyBottom := na
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ORDER BLOCK DETECTION
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+var box bullBox = na
+var box bearBox = na
+
+var float bullTop = na
+var float bullBottom = na
+var float bearTop = na
+var float bearBottom = na
+
+var bool bullUsed = true
+var bool bearUsed = true
+
+var int bullBorn = na
+var int bearBorn = na
+
+if bullBreak
+    int foundBull = na
+    for i = 1 to obLookback
+        if close[i] < open[i] and na(foundBull)
+            foundBull := i
+
+    if not na(foundBull)
+        bullTop := high[foundBull]
+        bullBottom := low[foundBull]
+        bullBorn := bar_index
+        bullUsed := false
+
+        if not na(bullBox)
+            box.delete(bullBox)
+
+        bullBox := box.new(
+             left=bar_index-foundBull,
+             top=bullTop,
+             right=bar_index+zoneExtend,
+             bottom=bullBottom,
+             bgcolor=color.new(color.lime, 86),
+             border_color=color.lime,
+             border_width=2
+             )
+
+if bearBreak
+    int foundBear = na
+    for i = 1 to obLookback
+        if close[i] > open[i] and na(foundBear)
+            foundBear := i
+
+    if not na(foundBear)
+        bearTop := high[foundBear]
+        bearBottom := low[foundBear]
+        bearBorn := bar_index
+        bearUsed := false
+
+        if not na(bearBox)
+            box.delete(bearBox)
+
+        bearBox := box.new(
+             left=bar_index-foundBear,
+             top=bearTop,
+             right=bar_index+zoneExtend,
+             bottom=bearBottom,
+             bgcolor=color.new(color.red, 86),
+             border_color=color.red,
+             border_width=2
+             )
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ORDER BLOCK RETEST
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+bullRetest = not na(bullTop) and not na(bullBottom) and low <= bullTop and high >= bullBottom
+bearRetest = not na(bearTop) and not na(bearBottom) and high >= bearBottom and low <= bearTop
+
+bullSignal = bullRetest and close > open and close > (bullTop+bullBottom)/2 and not bullUsed and not na(bullBorn) and bar_index > bullBorn and barstate.isconfirmed
+
+bearSignal = bearRetest and close < open and close < (bearTop+bearBottom)/2 and not bearUsed and not na(bearBorn) and bar_index > bearBorn and barstate.isconfirmed
+
+if bullSignal
+    bullUsed := true
+
+if bearSignal
+    bearUsed := true
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// BUY / SELL SIGNALS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+plotshape(bullSignal, title="BUY Signal", style=shape.labelup, location=location.belowbar, color=color.lime, text="BUY", textcolor=color.black, size=size.small)
+
+plotshape(bearSignal, title="SELL Signal", style=shape.labeldown, location=location.abovebar, color=color.red, text="SELL", textcolor=color.white, size=size.small)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// AUTOMATIC TARGET ENGINE
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+var line entryLine = na
+var line tp1Line = na
+var line tp2Line = na
+var line tp3Line = na
+
+var label entryLabel = na
+var label tp1Label = na
+var label tp2Label = na
+var label tp3Label = na
+
+var float lastEntry = na
+var float lastTP1 = na
+var float lastTP2 = na
+var float lastTP3 = na
+
+var string lastDirection = "WAITING"
+
+if bullSignal or bearSignal
+    bool isBuy = bullSignal
+    float entry = close
+    float distance = atr
+
+    float target1 = isBuy ? entry + distance * tp1Mult : entry - distance * tp1Mult
+    float target2 = isBuy ? entry + distance * tp2Mult : entry - distance * tp2Mult
+    float target3 = isBuy ? entry + distance * tp3Mult : entry - distance * tp3Mult
+
+    lastEntry := entry
+    lastTP1 := target1
+    lastTP2 := target2
+    lastTP3 := target3
+    lastDirection := isBuy ? "BUY" : "SELL"
+
+    if not na(entryLine)
+        line.delete(entryLine)
+    if not na(tp1Line)
+        line.delete(tp1Line)
+    if not na(tp2Line)
+        line.delete(tp2Line)
+    if not na(tp3Line)
+        line.delete(tp3Line)
+
+    if not na(entryLabel)
+        label.delete(entryLabel)
+    if not na(tp1Label)
+        label.delete(tp1Label)
+    if not na(tp2Label)
+        label.delete(tp2Label)
+    if not na(tp3Label)
+        label.delete(tp3Label)
+
+    entryLine := line.new(bar_index, entry, bar_index+targetExtend, entry, color=color.white, width=2)
+    entryLabel := label.new(bar_index+targetExtend, entry, "ENTRY " + str.tostring(entry, format.mintick), style=label.style_label_left, color=color.gray, textcolor=color.white)
+
+    if showTargets
+        tp1Line := line.new(bar_index, target1, bar_index+targetExtend, target1, color=color.aqua, width=2)
+        tp2Line := line.new(bar_index, target2, bar_index+targetExtend, target2, color=color.aqua, width=2)
+        tp3Line := line.new(bar_index, target3, bar_index+targetExtend, target3, color=color.lime, width=2)
+
+        tp1Label := label.new(bar_index+targetExtend, target1, "TP1 " + str.tostring(target1, format.mintick), style=label.style_label_left, color=color.aqua, textcolor=color.black)
+        tp2Label := label.new(bar_index+targetExtend, target2, "TP2 " + str.tostring(target2, format.mintick), style=label.style_label_left, color=color.aqua, textcolor=color.black)
+        tp3Label := label.new(bar_index+targetExtend, target3, "TP3 " + str.tostring(target3, format.mintick), style=label.style_label_left, color=color.lime, textcolor=color.black)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// SWING STRUCTURE LABELS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+if bullBreak
+    label.new(bar_index, high, "BOS / BULLISH", style=label.style_label_down, color=color.green, textcolor=color.white, size=size.tiny)
+
+if bearBreak
+    label.new(bar_index, low, "BOS / BEARISH", style=label.style_label_up, color=color.red, textcolor=color.white, size=size.tiny)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// PROFESSIONAL DASHBOARD - TOP RIGHT
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+var table dashboard = table.new(position.top_right, 2, 6, border_width=1, frame_color=color.gray)
+
+if barstate.islast and showDashboard
+    color dirColor = lastDirection == "BUY" ? color.green : lastDirection == "SELL" ? color.red : color.gray
+
+    table.cell(dashboard, 0, 0, "SWING REVERSAL PRO", bgcolor=color.rgb(25, 35, 50), text_color=color.white)
+    table.cell(dashboard, 1, 0, "STATUS", bgcolor=color.rgb(25, 35, 50), text_color=color.white)
+
+    table.cell(dashboard, 0, 1, "Market Bias", bgcolor=color.black, text_color=color.white)
+    table.cell(dashboard, 1, 1, close > ema200 ? "BULLISH" : "BEARISH", bgcolor=close > ema200 ? color.green : color.red, text_color=color.white)
+
+    table.cell(dashboard, 0, 2, "Last Signal", bgcolor=color.black, text_color=color.white)
+    table.cell(dashboard, 1, 2, lastDirection, bgcolor=dirColor, text_color=color.white)
+
+    table.cell(dashboard, 0, 3, "Entry", bgcolor=color.black, text_color=color.white)
+    table.cell(dashboard, 1, 3, na(lastEntry) ? "--" : str.tostring(lastEntry, format.mintick), bgcolor=color.gray, text_color=color.white)
+
+    table.cell(dashboard, 0, 4, "TP1 / TP2", bgcolor=color.black, text_color=color.white)
+    table.cell(dashboard, 1, 4, na(lastTP1) ? "--" : str.tostring(lastTP1, format.mintick) + " / " + str.tostring(lastTP2, format.mintick), bgcolor=color.teal, text_color=color.white)
+
+    table.cell(dashboard, 0, 5, "TP3", bgcolor=color.black, text_color=color.white)
+    table.cell(dashboard, 1, 5, na(lastTP3) ? "--" : str.tostring(lastTP3, format.mintick), bgcolor=color.green, text_color=color.white)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ALERT CONDITIONS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+alertcondition(bullSignal, "Bullish Order Block BUY", "Strong Order Block: Bullish BUY signal confirmed.")
+alertcondition(bearSignal, "Bearish Order Block SELL", "Strong Order Block: Bearish SELL signal confirmed.")
+alertcondition(bullBreak, "Bullish BOS", "Bullish Swing Structure Break detected.")
+alertcondition(bearBreak, "Bearish BOS", "Bearish Swing Structure Break detected.")
+

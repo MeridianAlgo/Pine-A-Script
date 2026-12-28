@@ -1,0 +1,126 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Pineify
+
+//@version=6
+indicator("Buying & Selling Pressure Oscillator & Dashboard [Pineify]", shorttitle="BSP Oscillator [Pineify]", overlay=false)
+
+// === Inputs ===
+grpCalc = "Pressure Calculation"
+useVolumeWeight = input.bool(true, "Volume-Weighted Pressure", group=grpCalc, tooltip="Weights each bar's range buying/selling ratio by bar volume. Disable on symbols without reliable volume.")
+w1 = input.int(10, "Short Window (Bars)", minval=3, maxval=200, group=grpCalc)
+w2 = input.int(20, "Medium Window (Bars)", minval=5, maxval=300, group=grpCalc)
+w3 = input.int(50, "Swing Window (Bars)", minval=10, maxval=500, group=grpCalc)
+w4 = input.int(100, "Trend Window (Bars)", minval=20, maxval=1000, group=grpCalc)
+emaLen = input.int(10, "Signal EMA Length", minval=2, maxval=100, group=grpCalc)
+
+grpDisp = "Display & Alerts"
+showTable = input.bool(true, "Show Multi-Window Breakdown Table", group=grpDisp)
+bullThreshold = input.float(58.0, "Bullish Buy Pressure % Threshold", minval=51.0, maxval=85.0, step=0.5, group=grpDisp)
+bearThreshold = input.float(42.0, "Bearish Buy Pressure % Threshold", minval=15.0, maxval=49.0, step=0.5, group=grpDisp)
+
+// === Core Range-Weighted Buying / Selling Pressure (O(1) Global Scope) ===
+float barRange = high - low
+float rawBuyFrac = barRange > 0.0 ? (close - low) / barRange : 0.5
+float buyFrac = math.max(0.0, math.min(1.0, rawBuyFrac))
+float sellFrac = 1.0 - buyFrac
+
+float weight = useVolumeWeight and not na(volume) and volume > 0 ? volume : 1.0
+float buyPressure = buyFrac * weight
+float sellPressure = sellFrac * weight
+float netBarPressure = buyPressure - sellPressure
+
+float sumBuy1 = math.sum(buyPressure, w1)
+float sumSell1 = math.sum(sellPressure, w1)
+float sumBuy2 = math.sum(buyPressure, w2)
+float sumSell2 = math.sum(sellPressure, w2)
+float sumBuy3 = math.sum(buyPressure, w3)
+float sumSell3 = math.sum(sellPressure, w3)
+float sumBuy4 = math.sum(buyPressure, w4)
+float sumSell4 = math.sum(sellPressure, w4)
+
+f_buyPct(float b, float s) =>
+    float tot = b + s
+    tot > 0.0 ? (b / tot) * 100.0 : 50.0
+
+float buyPct1 = f_buyPct(sumBuy1, sumSell1)
+float buyPct2 = f_buyPct(sumBuy2, sumSell2)
+float buyPct3 = f_buyPct(sumBuy3, sumSell3)
+float buyPct4 = f_buyPct(sumBuy4, sumSell4)
+
+float net1 = sumBuy1 - sumSell1
+float net2 = sumBuy2 - sumSell2
+float net3 = sumBuy3 - sumSell3
+float net4 = sumBuy4 - sumSell4
+
+// Oscillator centered on 50% (Buy Pressure % minus 50%)
+float pressureOsc = buyPct2 - 50.0
+float pressureEma = ta.ema(pressureOsc, emaLen)
+
+// Bar-level Z-score on medium window
+float netMean = ta.sma(netBarPressure, w2)
+float netStd = ta.stdev(netBarPressure, w2)
+float pressureZ = netStd > 0.0 ? (netBarPressure - netMean) / netStd : 0.0
+
+// Confirmed closed-bar alerts (no intrabar repaint)
+bool bullShift = ta.crossover(buyPct2[1], bullThreshold)
+bool bearShift = ta.crossunder(buyPct2[1], bearThreshold)
+
+alertcondition(bullShift, title="Bullish Buying Pressure Regime", message="Buying pressure ({{ticker}} {{interval}}) crossed above bullish threshold on closed bar.")
+alertcondition(bearShift, title="Bearish Selling Pressure Regime", message="Buying pressure ({{ticker}} {{interval}}) crossed below bearish threshold on closed bar.")
+
+// === Plots (5/64 budget) ===
+color histColor = pressureOsc >= (bullThreshold - 50.0) ? color.new(color.teal, 20) :
+     pressureOsc <= (bearThreshold - 50.0) ? color.new(color.red, 20) :
+     pressureOsc >= 0.0 ? color.new(color.teal, 65) : color.new(color.red, 65)
+
+plot(pressureOsc, "Net Buy Pressure % (vs 50%)", style=plot.style_columns, color=histColor)
+plot(pressureEma, "Signal EMA", color=color.orange, linewidth=2)
+hline(0.0, "Balanced (50/50)", color=color.new(color.gray, 55), linestyle=hline.style_dashed)
+hline(bullThreshold - 50.0, "Bullish Threshold", color=color.new(color.teal, 60), linestyle=hline.style_dotted)
+hline(bearThreshold - 50.0, "Bearish Threshold", color=color.new(color.red, 60), linestyle=hline.style_dotted)
+
+// === Compact Multi-Window HUD Table ===
+var table hud = table.new(position.top_right, 4, 6, bgcolor=color.new(#0f172a, 15), border_color=color.new(#334155, 25), border_width=1)
+
+f_regimeText(float pct) =>
+    pct >= bullThreshold ? "Bullish" : pct <= bearThreshold ? "Bearish" : "Balanced"
+
+f_regimeBg(float pct) =>
+    pct >= bullThreshold ? color.new(color.teal, 75) : pct <= bearThreshold ? color.new(color.red, 75) : color.new(color.gray, 80)
+
+f_fmtVol(float v) =>
+    math.abs(v) >= 1e9 ? str.tostring(v / 1e9, "#.##") + "B" :
+     math.abs(v) >= 1e6 ? str.tostring(v / 1e6, "#.##") + "M" :
+     math.abs(v) >= 1e3 ? str.tostring(v / 1e3, "#.#") + "K" :
+     str.tostring(v, "#.##")
+
+if showTable and barstate.islast
+    table.cell(hud, 0, 0, "Window", text_color=color.new(color.white, 15), bgcolor=color.new(#1e293b, 0), text_size=size.small)
+    table.cell(hud, 1, 0, "Buy %", text_color=color.new(color.white, 15), bgcolor=color.new(#1e293b, 0), text_size=size.small)
+    table.cell(hud, 2, 0, "Net Delta", text_color=color.new(color.white, 15), bgcolor=color.new(#1e293b, 0), text_size=size.small)
+    table.cell(hud, 3, 0, "Regime", text_color=color.new(color.white, 15), bgcolor=color.new(#1e293b, 0), text_size=size.small)
+
+    table.cell(hud, 0, 1, str.tostring(w1) + " Bars", text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 1, str.tostring(buyPct1, "#.1") + "%", text_color=color.white, text_size=size.small)
+    table.cell(hud, 2, 1, f_fmtVol(net1), text_color=color.white, text_size=size.small)
+    table.cell(hud, 3, 1, f_regimeText(buyPct1), text_color=color.white, bgcolor=f_regimeBg(buyPct1), text_size=size.small)
+
+    table.cell(hud, 0, 2, str.tostring(w2) + " Bars", text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 2, str.tostring(buyPct2, "#.1") + "%", text_color=color.white, text_size=size.small)
+    table.cell(hud, 2, 2, f_fmtVol(net2), text_color=color.white, text_size=size.small)
+    table.cell(hud, 3, 2, f_regimeText(buyPct2), text_color=color.white, bgcolor=f_regimeBg(buyPct2), text_size=size.small)
+
+    table.cell(hud, 0, 3, str.tostring(w3) + " Bars", text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 3, str.tostring(buyPct3, "#.1") + "%", text_color=color.white, text_size=size.small)
+    table.cell(hud, 2, 3, f_fmtVol(net3), text_color=color.white, text_size=size.small)
+    table.cell(hud, 3, 3, f_regimeText(buyPct3), text_color=color.white, bgcolor=f_regimeBg(buyPct3), text_size=size.small)
+
+    table.cell(hud, 0, 4, str.tostring(w4) + " Bars", text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 4, str.tostring(buyPct4, "#.1") + "%", text_color=color.white, text_size=size.small)
+    table.cell(hud, 2, 4, f_fmtVol(net4), text_color=color.white, text_size=size.small)
+    table.cell(hud, 3, 4, f_regimeText(buyPct4), text_color=color.white, bgcolor=f_regimeBg(buyPct4), text_size=size.small)
+
+    table.cell(hud, 0, 5, "Bar Z", text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 5, str.tostring(buyFrac * 100.0, "#.1") + "%", text_color=color.white, text_size=size.small)
+    table.cell(hud, 2, 5, str.tostring(pressureZ, "#.##") + "s", text_color=color.white, text_size=size.small)
+    table.cell(hud, 3, 5, pressureZ >= 1.5 ? "Buy Surge" : pressureZ <= -1.5 ? "Sell Surge" : "Normal", text_color=color.white, text_size=size.small)
