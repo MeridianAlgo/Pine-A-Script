@@ -448,6 +448,24 @@ export function createRuntime() {
 
   ta.obv = (s) => ta.cum(s, Math.sign($.close - $.series('close', 1)) * $.volume);
   ta.accdist = (s) => ta.cum(s, (($.close - $.low - ($.high - $.close)) / ($.high - $.low)) * $.volume);
+  ta.iii = () => (2 * $.close - $.high - $.low) / (($.high - $.low) * $.volume);
+  ta.wvad = () => (($.close - $.open) / ($.high - $.low)) * $.volume;
+  ta.wad = (s) => {
+    const prev = $.series('close', 1);
+    const gain = $.close > prev ? $.close - Math.min($.low, prev)
+      : $.close < prev ? $.close - Math.max($.high, prev) : 0;
+    return ta.cum(s, gain);
+  };
+  // Positive / negative volume index: moves only when volume rose / fell.
+  const volumeIndex = (s, moves) => {
+    const close = $.series('close', 1);
+    if (s.bar !== $.bar) { s.prev = s.value ?? 1; s.bar = $.bar; }
+    const change = moves($.volume, $.series('volume', 1)) ? ($.close - close) / close : 0;
+    s.value = s.prev * (1 + (isNa(change) ? 0 : change));
+    return s.value;
+  };
+  ta.pvi = (s) => volumeIndex(s, (now, before) => now > before);
+  ta.nvi = (s) => volumeIndex(s, (now, before) => now < before);
   ta.pvt = (s) => {
     const prev = $.series('close', 1);
     return ta.cum(s, (($.close - prev) / prev) * $.volume);
@@ -616,6 +634,7 @@ export function createRuntime() {
     const tz = typeof args[0] === 'string' ? args.shift() : undefined;
     const [y, mo, d, h = 0, mi = 0, s = 0] = args;
     const utc = Date.UTC(y, mo - 1, d, h, mi, s);
+    if (Number.isNaN(utc)) return NaN;
     const p = parts(utc, tz);
     return utc - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - utc);
   };

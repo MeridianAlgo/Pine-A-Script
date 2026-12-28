@@ -18,14 +18,16 @@ installStrategy(library);
 const NAMESPACES = ['ta', 'math', 'str', 'array', 'map', 'matrix', 'color', 'line', 'box', 'label',
   'linefill', 'polyline', 'table', 'chart', 'strategy', 'timeframe', 'input', 'log', 'runtime'];
 // Namespaces whose members are only option constants, e.g. `shape.circle`.
-const CONSTANTS = new Set(['adjustment', 'alert', 'barmerge', 'currency', 'display', 'dividends', 'earnings',
-  'extend', 'font', 'format', 'hline', 'location', 'order', 'plot', 'position', 'scale', 'session', 'shape',
+const CONSTANTS = new Set(['adjustment', 'alert', 'backadjustment', 'barmerge', 'currency', 'display', 'dividends', 'earnings',
+  'extend', 'font', 'format', 'hline', 'location', 'order', 'plot', 'position', 'scale', 'session', 'settlement_as_close', 'shape',
   'size', 'splits', 'text', 'xloc', 'yloc']);
 const DRAWINGS = new Set(['line', 'box', 'label', 'table', 'linefill', 'polyline']);
 const SERIES = new Set(['open', 'high', 'low', 'close', 'volume', 'time', 'hl2', 'hlc3', 'ohlc4', 'hlcc4', 'time_close']);
 const VARIABLES = new Set(['bar_index', 'last_bar_index', 'last_bar_time', 'timenow']);
 const TIME_PARTS = new Set(['year', 'month', 'weekofyear', 'dayofmonth', 'dayofweek', 'hour', 'minute', 'second']);
 const PLOTS = new Set(['plot', 'plotshape', 'plotchar', 'plotarrow', 'plotcandle', 'plotbar', 'bgcolor', 'barcolor', 'hline']);
+// v4 `input(type = ...)` constants, written bare or as `input.<name>`.
+const INPUT_TYPES = new Set(['bool', 'float', 'integer', 'resolution', 'source', 'string', 'symbol']);
 const CONTROL = new Set(['If', 'For', 'ForIn', 'While', 'Switch']);
 // Pine v4 names that now live in a namespace.
 const LEGACY = {
@@ -66,6 +68,7 @@ class CodeGenerator {
     this.functions = new Map();
     this.types = new Map();
     this.enums = new Map();
+    this.imports = new Set();
     this.warnings = new Set();
     this.line = 0;
   }
@@ -252,6 +255,7 @@ class CodeGenerator {
         return;
       case 'Import':
         this.warn(`import "${node.path}" is not resolved; calls into the library return na`);
+        this.imports.add(node.alias ?? node.path.split('/')[1]);
         return;
       default:
         this.fail(`Unsupported statement ${node.type}`);
@@ -473,6 +477,7 @@ class CodeGenerator {
     if (SERIES.has(name) || VARIABLES.has(name)) return `$.${name}`;
     if (TIME_PARTS.has(name)) return `$.${name}()`;
     if (name === 'time_tradingday') return '$.time';
+    if (INPUT_TYPES.has(name)) return JSON.stringify(name);
     this.warn(`unknown identifier "${name}" treated as na`);
     return 'NaN';
   }
@@ -497,8 +502,16 @@ class CodeGenerator {
       parts.unshift(current.name);
       current = current.object;
     }
-    if (current.type !== 'Identifier' || current.symbol) return null;
+    if (current.type !== 'Identifier' || (current.symbol && !this.isShadowedNamespace(current.name, parts))) return null;
     return [current.name, ...parts];
+  }
+
+  // A variable or parameter may share a namespace's name (`timeframe`, `line`).
+  // `timeframe.in_seconds(x)` and `line.new(x)` still mean the namespace.
+  isShadowedNamespace(root, parts) {
+    if (DRAWINGS.has(root)) return parts.length === 1 && parts[0] === 'new';
+    return ['ta', 'math', 'str', 'timeframe', 'input', 'strategy', 'color'].includes(root) &&
+      parts.length > 0 && own(library[root], parts[0]) !== undefined;
   }
 
   member(node) {
@@ -513,6 +526,7 @@ class CodeGenerator {
       return JSON.stringify(member.title ?? `${root}.${member.name}`);
     }
     if (root === 'barmerge') return JSON.stringify(rest[0]);
+    if (root === 'input' && INPUT_TYPES.has(rest[0]) && !own(library.input, rest[0])) return JSON.stringify(rest[0]);
     if (root === 'barstate' || root === 'syminfo') return `$.${dotted}`;
     // Built-in variables that are computed per bar, e.g. `ta.tr`, `ta.obv`.
     if (root === 'ta' && typeof library.ta[rest[0]] === 'function' && rest.length === 1) {
@@ -615,7 +629,7 @@ class CodeGenerator {
       args = Array.from(this.userArgs(node, params, `Method "${callee.name}"`), (v) => v ?? 'undefined');
       const site = this.ids++;
       candidates = `[${methods.map(({ node: fn, js }) =>
-        `[${JSON.stringify(fn.params[0].varType)}, (...a) => ${js}($c.child(${site}), ...a)]`).join(', ')}]`;
+        `[${JSON.stringify(this.enums.has(fn.params[0].varType) ? 'string' : fn.params[0].varType)}, (...a) => ${js}($c.child(${site}), ...a)]`).join(', ')}]`;
     } else {
       args = this.args(node, callee.name, { runtimeNamed: hasNamed });
     }
@@ -633,7 +647,9 @@ class CodeGenerator {
     }
     if (root === 'input') {
       const source = dotted === 'input.source';
-      return `input${source ? '.source' : `.${rest[0]}`}(${this.args(node, dotted).join(', ')})`;
+      // v4 spellings.
+      const kind = { integer: 'int', resolution: 'timeframe' }[rest[0]] ?? rest[0];
+      return `input${source ? '.source' : `.${kind}`}(${this.args(node, `input.${kind}`).join(', ')})`;
     }
     if (root === 'ta' || dotted === 'math.sum') {
       if (typeof library[root][rest[0]] === 'function') {
@@ -651,6 +667,9 @@ class CodeGenerator {
         return `${[root, ...parts].join('.')}(${args.join(', ')})`;
       }
     }
+    // An object from a library that is not available: its fields read as na.
+    if (this.imports.has(root) && rest[rest.length - 1] === 'new') return '({})';
+    if (dotted === 'ta.sum') return this.namespaceCall(node, 'math', ['sum']);
     this.warn(`"${dotted}" is not supported; treated as na`);
     return 'NaN';
   }

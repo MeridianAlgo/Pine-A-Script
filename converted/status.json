@@ -1,157 +1,13 @@
 {
-  "timestamp": "2026-12-28T03:05:29.715Z",
+  "timestamp": "2026-12-28T03:30:57.559Z",
   "total": 115,
   "passed": 115,
   "failed": 0,
-  "totalTimeMs": 28634,
+  "totalTimeMs": 29403,
   "averageConfidenceScore": 97.2,
   "files": [
     {
       "name": "3D_MACD_Bar_Plot_LuxAlgo.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 227,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "adaptive_cycle_detector.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 239,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "adaptive_supertrend.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 277,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "alerts-automation.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 193,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "Arbitrage_Matrix_LuxAlgo.pine",
-      "status": "converted",
-      "confidenceScore": 35,
-      "elapsedMs": 241,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "Asset_Drift_Model.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 272,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "atr-trailing-stop-flip-audit.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 224,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "Automatic_Trendline_Metrify.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 258,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "backtest-integrity-scanner.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 230,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "booming-bulls-sniper.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 365,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "Buying_Selling_Pressure_Oscillator_Dashboard_Pineify.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 239,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "CE_1M_3M_Buy_Sell_Hold.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 205,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "complete-system.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 222,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "configurable-stochastics.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 208,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "correlation-matrix.pine",
-      "status": "converted",
-      "confidenceScore": 75,
-      "elapsedMs": 256,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "cost-hurdle.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 232,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "Crossing_Moving_Averages_with_ADX_Filter.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 207,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "divergence-engine.pine",
-      "status": "converted",
-      "confidenceScore": 100,
-      "elapsedMs": 221,
-      "jsExists": true,
-      "errorExists": false
-    },
-    {
-      "name": "double-tap-double-top-bottom.pine",
       "status": "converted",
       "confidenceScore": 100,
       "elapsedMs": 234,
@@ -159,10 +15,154 @@
       "errorExists": false
     },
     {
+      "name": "adaptive_cycle_detector.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 241,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "adaptive_supertrend.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 286,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "alerts-automation.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 203,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "Arbitrage_Matrix_LuxAlgo.pine",
+      "status": "converted",
+      "confidenceScore": 35,
+      "elapsedMs": 246,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "Asset_Drift_Model.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 281,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "atr-trailing-stop-flip-audit.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 226,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "Automatic_Trendline_Metrify.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 270,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "backtest-integrity-scanner.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 239,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "booming-bulls-sniper.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 370,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "Buying_Selling_Pressure_Oscillator_Dashboard_Pineify.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 241,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "CE_1M_3M_Buy_Sell_Hold.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 204,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "complete-system.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 236,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "configurable-stochastics.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 217,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "correlation-matrix.pine",
+      "status": "converted",
+      "confidenceScore": 75,
+      "elapsedMs": 264,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "cost-hurdle.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 237,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "Crossing_Moving_Averages_with_ADX_Filter.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 219,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "divergence-engine.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 228,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
+      "name": "double-tap-double-top-bottom.pine",
+      "status": "converted",
+      "confidenceScore": 100,
+      "elapsedMs": 242,
+      "jsExists": true,
+      "errorExists": false
+    },
+    {
       "name": "edge-liquidity-engine.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 287,
+      "elapsedMs": 294,
       "jsExists": true,
       "errorExists": false
     },
@@ -170,7 +170,7 @@
       "name": "elite-flow-pro.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 249,
+      "elapsedMs": 260,
       "jsExists": true,
       "errorExists": false
     },
@@ -178,7 +178,7 @@
       "name": "ema-trend-signals.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 189,
+      "elapsedMs": 191,
       "jsExists": true,
       "errorExists": false
     },
@@ -186,7 +186,7 @@
       "name": "ema-trend-strategy.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 222,
+      "elapsedMs": 200,
       "jsExists": true,
       "errorExists": false
     },
@@ -194,7 +194,7 @@
       "name": "engulfing-candles.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 180,
+      "elapsedMs": 187,
       "jsExists": true,
       "errorExists": false
     },
@@ -202,7 +202,7 @@
       "name": "enum-method-map.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 237,
+      "elapsedMs": 234,
       "jsExists": true,
       "errorExists": false
     },
@@ -218,7 +218,7 @@
       "name": "fair-value-gap-fill-tracking.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 254,
+      "elapsedMs": 260,
       "jsExists": true,
       "errorExists": false
     },
@@ -226,7 +226,7 @@
       "name": "fib-ote-fvg-confluence.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 230,
+      "elapsedMs": 234,
       "jsExists": true,
       "errorExists": false
     },
@@ -234,7 +234,7 @@
       "name": "first-strategy.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 189,
+      "elapsedMs": 196,
       "jsExists": true,
       "errorExists": false
     },
@@ -242,7 +242,7 @@
       "name": "Folded_RSI.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 269,
+      "elapsedMs": 267,
       "jsExists": true,
       "errorExists": false
     },
@@ -250,7 +250,7 @@
       "name": "Golden_Pocket_Zones.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 213,
+      "elapsedMs": 225,
       "jsExists": true,
       "errorExists": false
     },
@@ -258,7 +258,7 @@
       "name": "Hyperfork_Matrix.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 246,
+      "elapsedMs": 251,
       "jsExists": true,
       "errorExists": false
     },
@@ -266,7 +266,7 @@
       "name": "Impulse_Trend_Arrows.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 223,
+      "elapsedMs": 224,
       "jsExists": true,
       "errorExists": false
     },
@@ -274,7 +274,7 @@
       "name": "Institutional_Order_Flow_Strength_Classifier_LuxAlgo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 225,
+      "elapsedMs": 237,
       "jsExists": true,
       "errorExists": false
     },
@@ -282,7 +282,7 @@
       "name": "intrabar-delta.pine",
       "status": "converted",
       "confidenceScore": 95,
-      "elapsedMs": 198,
+      "elapsedMs": 199,
       "jsExists": true,
       "errorExists": false
     },
@@ -290,7 +290,7 @@
       "name": "kalman-filter.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 207,
+      "elapsedMs": 209,
       "jsExists": true,
       "errorExists": false
     },
@@ -298,7 +298,7 @@
       "name": "knn-classifier.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 291,
+      "elapsedMs": 300,
       "jsExists": true,
       "errorExists": false
     },
@@ -306,7 +306,7 @@
       "name": "larry-connors-rsi-2.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 221,
+      "elapsedMs": 223,
       "jsExists": true,
       "errorExists": false
     },
@@ -314,7 +314,7 @@
       "name": "larry-williams-volatility-breakout.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 209,
+      "elapsedMs": 215,
       "jsExists": true,
       "errorExists": false
     },
@@ -330,7 +330,7 @@
       "name": "Liquidity_Sweep_Detector.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 268,
+      "elapsedMs": 277,
       "jsExists": true,
       "errorExists": false
     },
@@ -338,7 +338,7 @@
       "name": "Manias_Panics_and_Crashes.pine",
       "status": "converted",
       "confidenceScore": 65,
-      "elapsedMs": 287,
+      "elapsedMs": 292,
       "jsExists": true,
       "errorExists": false
     },
@@ -346,7 +346,7 @@
       "name": "market-structure-map.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 240,
+      "elapsedMs": 239,
       "jsExists": true,
       "errorExists": false
     },
@@ -354,15 +354,15 @@
       "name": "market-structure.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 218,
+      "elapsedMs": 219,
       "jsExists": true,
       "errorExists": false
     },
     {
       "name": "market_memory_decay_oscillator.pine",
       "status": "converted",
-      "confidenceScore": 95,
-      "elapsedMs": 264,
+      "confidenceScore": 100,
+      "elapsedMs": 272,
       "jsExists": true,
       "errorExists": false
     },
@@ -370,7 +370,7 @@
       "name": "martingale-truth.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 215,
+      "elapsedMs": 224,
       "jsExists": true,
       "errorExists": false
     },
@@ -378,7 +378,7 @@
       "name": "MASlots.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 327,
+      "elapsedMs": 334,
       "jsExists": true,
       "errorExists": false
     },
@@ -386,7 +386,7 @@
       "name": "mini-screener.pine",
       "status": "converted",
       "confidenceScore": 75,
-      "elapsedMs": 205,
+      "elapsedMs": 207,
       "jsExists": true,
       "errorExists": false
     },
@@ -394,7 +394,7 @@
       "name": "momentum_trajectory.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 239,
+      "elapsedMs": 250,
       "jsExists": true,
       "errorExists": false
     },
@@ -402,7 +402,7 @@
       "name": "monte-carlo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 211,
+      "elapsedMs": 217,
       "jsExists": true,
       "errorExists": false
     },
@@ -410,7 +410,7 @@
       "name": "mtf_trend_alignment.pine",
       "status": "converted",
       "confidenceScore": 60,
-      "elapsedMs": 244,
+      "elapsedMs": 255,
       "jsExists": true,
       "errorExists": false
     },
@@ -418,7 +418,7 @@
       "name": "nasdaq_range_all.pine",
       "status": "converted",
       "confidenceScore": 95,
-      "elapsedMs": 337,
+      "elapsedMs": 338,
       "jsExists": true,
       "errorExists": false
     },
@@ -426,7 +426,7 @@
       "name": "nasdaq_range_forecaster.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 262,
+      "elapsedMs": 261,
       "jsExists": true,
       "errorExists": false
     },
@@ -434,7 +434,7 @@
       "name": "nasdaq_range_intraday.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 230,
+      "elapsedMs": 234,
       "jsExists": true,
       "errorExists": false
     },
@@ -442,7 +442,7 @@
       "name": "nasdaq_range_nowcast.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 274,
+      "elapsedMs": 286,
       "jsExists": true,
       "errorExists": false
     },
@@ -450,7 +450,7 @@
       "name": "Neon_ZigZag_Structure_Breeze_Alta.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 216,
+      "elapsedMs": 215,
       "jsExists": true,
       "errorExists": false
     },
@@ -458,7 +458,7 @@
       "name": "Net_Buy_Volume_theUltimator5.pine",
       "status": "converted",
       "confidenceScore": 95,
-      "elapsedMs": 191,
+      "elapsedMs": 192,
       "jsExists": true,
       "errorExists": false
     },
@@ -466,7 +466,7 @@
       "name": "Noise_Band_ORB_Strategy_15-Minute_Opening_Range_Breakout.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 277,
+      "elapsedMs": 276,
       "jsExists": true,
       "errorExists": false
     },
@@ -474,7 +474,7 @@
       "name": "NY_5m_15m_Orb_-_Statistics_LTF_Candle_structure.pine",
       "status": "converted",
       "confidenceScore": 75,
-      "elapsedMs": 382,
+      "elapsedMs": 431,
       "jsExists": true,
       "errorExists": false
     },
@@ -482,7 +482,7 @@
       "name": "oscillator_topology.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 249,
+      "elapsedMs": 257,
       "jsExists": true,
       "errorExists": false
     },
@@ -490,7 +490,7 @@
       "name": "parameter-fragility.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 232,
+      "elapsedMs": 246,
       "jsExists": true,
       "errorExists": false
     },
@@ -498,7 +498,7 @@
       "name": "paste-check.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 195,
+      "elapsedMs": 194,
       "jsExists": true,
       "errorExists": false
     },
@@ -506,7 +506,7 @@
       "name": "paul-tudor-jones-200-day-rule.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 210,
+      "elapsedMs": 213,
       "jsExists": true,
       "errorExists": false
     },
@@ -514,7 +514,7 @@
       "name": "PD_Projections.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 352,
+      "elapsedMs": 365,
       "jsExists": true,
       "errorExists": false
     },
@@ -522,7 +522,7 @@
       "name": "Peak_Trading_Activity_Graphs_LuxAlgo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 254,
+      "elapsedMs": 257,
       "jsExists": true,
       "errorExists": false
     },
@@ -538,7 +538,7 @@
       "name": "pivot-levels.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 191,
+      "elapsedMs": 195,
       "jsExists": true,
       "errorExists": false
     },
@@ -546,7 +546,7 @@
       "name": "PowerTrend.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 212,
+      "elapsedMs": 213,
       "jsExists": true,
       "errorExists": false
     },
@@ -554,7 +554,7 @@
       "name": "previous-day-levels.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 189,
+      "elapsedMs": 197,
       "jsExists": true,
       "errorExists": false
     },
@@ -562,7 +562,7 @@
       "name": "Proximal_Range_Filter_LuxAlgo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 201,
+      "elapsedMs": 203,
       "jsExists": true,
       "errorExists": false
     },
@@ -570,7 +570,7 @@
       "name": "Pro_Pattern_Long-Short_High_Winrate.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 330,
+      "elapsedMs": 373,
       "jsExists": true,
       "errorExists": false
     },
@@ -578,7 +578,7 @@
       "name": "Quantum_Structure_jjart.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 425,
+      "elapsedMs": 438,
       "jsExists": true,
       "errorExists": false
     },
@@ -586,7 +586,7 @@
       "name": "range-filter-audit.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 227,
+      "elapsedMs": 229,
       "jsExists": true,
       "errorExists": false
     },
@@ -594,7 +594,7 @@
       "name": "RBT_strategy.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 200,
+      "elapsedMs": 211,
       "jsExists": true,
       "errorExists": false
     },
@@ -602,7 +602,7 @@
       "name": "real-relative-strength.pine",
       "status": "converted",
       "confidenceScore": 95,
-      "elapsedMs": 231,
+      "elapsedMs": 234,
       "jsExists": true,
       "errorExists": false
     },
@@ -610,7 +610,7 @@
       "name": "regime-tercile-dashboard.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 235,
+      "elapsedMs": 237,
       "jsExists": true,
       "errorExists": false
     },
@@ -618,7 +618,7 @@
       "name": "risk-strategy.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 197,
+      "elapsedMs": 200,
       "jsExists": true,
       "errorExists": false
     },
@@ -626,7 +626,7 @@
       "name": "rsi-zones.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 184,
+      "elapsedMs": 189,
       "jsExists": true,
       "errorExists": false
     },
@@ -634,7 +634,7 @@
       "name": "sample-size-panel.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 212,
+      "elapsedMs": 222,
       "jsExists": true,
       "errorExists": false
     },
@@ -642,7 +642,7 @@
       "name": "Scalping_Strategy_3_minutes.pine",
       "status": "converted",
       "confidenceScore": 95,
-      "elapsedMs": 708,
+      "elapsedMs": 744,
       "jsExists": true,
       "errorExists": false
     },
@@ -650,7 +650,7 @@
       "name": "session-filter.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 223,
+      "elapsedMs": 229,
       "jsExists": true,
       "errorExists": false
     },
@@ -658,7 +658,7 @@
       "name": "session-range-value-area-map.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 235,
+      "elapsedMs": 248,
       "jsExists": true,
       "errorExists": false
     },
@@ -666,7 +666,7 @@
       "name": "signal-forge-part-1.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 196,
+      "elapsedMs": 205,
       "jsExists": true,
       "errorExists": false
     },
@@ -674,7 +674,7 @@
       "name": "signal-forge-part-2.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 224,
+      "elapsedMs": 229,
       "jsExists": true,
       "errorExists": false
     },
@@ -682,7 +682,7 @@
       "name": "signal-forge-part-3.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 242,
+      "elapsedMs": 251,
       "jsExists": true,
       "errorExists": false
     },
@@ -690,7 +690,7 @@
       "name": "simple-trend-painter.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 199,
+      "elapsedMs": 192,
       "jsExists": true,
       "errorExists": false
     },
@@ -698,7 +698,7 @@
       "name": "Singular_Spectrum_Decomposition_LuxAlgo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 295,
+      "elapsedMs": 312,
       "jsExists": true,
       "errorExists": false
     },
@@ -706,7 +706,7 @@
       "name": "Smart_Trader_Episode_03_by_Ata_Sabanci_Candles_and_Tradelines.pine",
       "status": "converted",
       "confidenceScore": 90,
-      "elapsedMs": 386,
+      "elapsedMs": 398,
       "jsExists": true,
       "errorExists": false
     },
@@ -714,7 +714,7 @@
       "name": "SMC_Trade_with_Dhruv.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 300,
+      "elapsedMs": 312,
       "jsExists": true,
       "errorExists": false
     },
@@ -722,7 +722,7 @@
       "name": "StockStats.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 287,
+      "elapsedMs": 290,
       "jsExists": true,
       "errorExists": false
     },
@@ -730,7 +730,7 @@
       "name": "Strong_Order_Block_Swing_Reversal_Leo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 242,
+      "elapsedMs": 237,
       "jsExists": true,
       "errorExists": false
     },
@@ -738,7 +738,7 @@
       "name": "Super_Smoother_RSI_UACMS.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 223,
+      "elapsedMs": 226,
       "jsExists": true,
       "errorExists": false
     },
@@ -746,7 +746,7 @@
       "name": "supply-demand-zones.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 231,
+      "elapsedMs": 235,
       "jsExists": true,
       "errorExists": false
     },
@@ -754,7 +754,7 @@
       "name": "support-resistance-touch-count.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 231,
+      "elapsedMs": 238,
       "jsExists": true,
       "errorExists": false
     },
@@ -762,7 +762,7 @@
       "name": "Supreme_Trend_Pro.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 193,
+      "elapsedMs": 201,
       "jsExists": true,
       "errorExists": false
     },
@@ -770,7 +770,7 @@
       "name": "swing-ratio-grid.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 227,
+      "elapsedMs": 232,
       "jsExists": true,
       "errorExists": false
     },
@@ -778,7 +778,7 @@
       "name": "TehThomas_-_Aligned_Timeframe_Fair_Value_Gaps.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 230,
+      "elapsedMs": 232,
       "jsExists": true,
       "errorExists": false
     },
@@ -786,7 +786,7 @@
       "name": "Trade_Odds_Planner_Stop_Loss_Target_and_Position_Size.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 303,
+      "elapsedMs": 313,
       "jsExists": true,
       "errorExists": false
     },
@@ -794,7 +794,7 @@
       "name": "trend-dashboard.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 217,
+      "elapsedMs": 223,
       "jsExists": true,
       "errorExists": false
     },
@@ -802,7 +802,7 @@
       "name": "Triple_Confirmation_U-Turn_Indicator_v8_0_Keyvankh.pine",
       "status": "converted",
       "confidenceScore": 90,
-      "elapsedMs": 747,
+      "elapsedMs": 803,
       "jsExists": true,
       "errorExists": false
     },
@@ -810,7 +810,7 @@
       "name": "turtle-trading-rules.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 225,
+      "elapsedMs": 227,
       "jsExists": true,
       "errorExists": false
     },
@@ -818,7 +818,7 @@
       "name": "tyson-uppercut-compression-spring-breakout.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 216,
+      "elapsedMs": 223,
       "jsExists": true,
       "errorExists": false
     },
@@ -826,7 +826,7 @@
       "name": "v6-migration-traps.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 208,
+      "elapsedMs": 213,
       "jsExists": true,
       "errorExists": false
     },
@@ -834,7 +834,7 @@
       "name": "volatility-regimes.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 218,
+      "elapsedMs": 223,
       "jsExists": true,
       "errorExists": false
     },
@@ -842,7 +842,7 @@
       "name": "volatility-scanner-atr.pine",
       "status": "converted",
       "confidenceScore": 50,
-      "elapsedMs": 229,
+      "elapsedMs": 230,
       "jsExists": true,
       "errorExists": false
     },
@@ -850,7 +850,7 @@
       "name": "Volatility_Contraction_Score.pine",
       "status": "converted",
       "confidenceScore": 90,
-      "elapsedMs": 227,
+      "elapsedMs": 244,
       "jsExists": true,
       "errorExists": false
     },
@@ -858,7 +858,7 @@
       "name": "volume-profile.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 306,
+      "elapsedMs": 312,
       "jsExists": true,
       "errorExists": false
     },
@@ -866,7 +866,7 @@
       "name": "Volume_Surprise_LuxAlgo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 220,
+      "elapsedMs": 225,
       "jsExists": true,
       "errorExists": false
     },
@@ -874,7 +874,7 @@
       "name": "Volume_Weighted_Trend_QuantAlgo.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 220,
+      "elapsedMs": 228,
       "jsExists": true,
       "errorExists": false
     },
@@ -882,7 +882,7 @@
       "name": "VSA_Pro_Trend_and_Rejection.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 215,
+      "elapsedMs": 221,
       "jsExists": true,
       "errorExists": false
     },
@@ -890,7 +890,7 @@
       "name": "VZLiquidity_Sweep_Auto_Signals.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 205,
+      "elapsedMs": 207,
       "jsExists": true,
       "errorExists": false
     },
@@ -898,7 +898,7 @@
       "name": "walk-forward.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 229,
+      "elapsedMs": 233,
       "jsExists": true,
       "errorExists": false
     },
@@ -906,7 +906,7 @@
       "name": "wavetrend-audit.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 227,
+      "elapsedMs": 230,
       "jsExists": true,
       "errorExists": false
     },
@@ -914,7 +914,7 @@
       "name": "WebbyRSI.pine",
       "status": "converted",
       "confidenceScore": 100,
-      "elapsedMs": 212,
+      "elapsedMs": 219,
       "jsExists": true,
       "errorExists": false
     },

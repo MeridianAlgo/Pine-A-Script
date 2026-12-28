@@ -10,12 +10,36 @@ const OPERATORS = [
   '+', '-', '*', '/', '%', '<', '>', '=', '?', ':', '(', ')', '[', ']', ',', '.',
 ];
 
+// Names that would reach JavaScript internals, or the runtime's object tags, if
+// they became property names.
+const RESERVED = new Set(['constructor', 'prototype', '__proto__', '__defineGetter__',
+  '__defineSetter__', '__lookupGetter__', '__lookupSetter__', '__kind', '__type']);
+
 const TRAILING_CONTINUATION = new Set([
   '+', '-', '*', '/', '%', '<', '>', '<=', '>=', '==', '!=', '=', ':=', '+=', '-=',
   '*=', '/=', '%=', '?', ':', ',', '.', 'and', 'or', 'not',
 ]);
 
-const LEADING_CONTINUATION = /^(?:(?:and|or)\b|==|!=|<=|>=|[?:*/%+\-<>]|\.(?!\d))/;
+const LEADING_CONTINUATION = /^(?:(?:and|or)\b|==|!=|<=|>=|[?:*/%<>]|[+\-]\s|\.(?!\d))/;
+
+// Rewrites """multiline""" strings as ordinary escaped ones. The removed line
+// breaks are re-added at the next newline so later line numbers stay right.
+function joinMultilineStrings(source) {
+  let pending = 0;
+  return source.replace(
+    /\/\/[^\n]*|("""|''')([\s\S]*?)\1|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\n/g,
+    (match, quote, content) => {
+      if (match === '\n') {
+        const breaks = '\n'.repeat(pending + 1);
+        pending = 0;
+        return breaks;
+      }
+      if (!quote) return match;
+      const lines = content.replace(/\r/g, '').split('\n');
+      pending += lines.length - 1;
+      return `"${lines.map((line) => line.replace(/(?<!\\)"/g, '\\"')).join('\\n')}"`;
+    });
+}
 
 function syntaxError(message, line, col) {
   const error = new Error(`${message} at line ${line}, column ${col}`);
@@ -35,8 +59,7 @@ function tokenizeLine(text, line, offset, tokens) {
     if (/[\p{L}_]/u.test(c)) {
       while (i < text.length && /[\p{L}\p{N}_]/u.test(text[i])) i++;
       const name = text.slice(start, i);
-      // These reach JavaScript internals if they become property names.
-      if (name.startsWith('__') || name === 'constructor' || name === 'prototype') {
+      if (RESERVED.has(name)) {
         throw new Error(`"${name}" is a reserved name (line ${line})`);
       }
       push('id', name, start);
@@ -84,7 +107,7 @@ class Lexer {
     let depth = 0; // open ( and [
     let lastLine = 0;
 
-    const lines = this.source.split(/\n/);
+    const lines = joinMultilineStrings(this.source).split(/\n/);
     for (let n = 0; n < lines.length; n++) {
       const raw = lines[n].replace(/\r$/, '');
       const body = raw.replace(/^[ \t\u00a0\ufeff]+/, '');

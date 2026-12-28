@@ -208,16 +208,18 @@ await test('a runaway while loop stops with an error', async () => {
 
 // --- Real scripts ----------------------------------------------------------------
 await test('every example converts and runs', async () => {
-  const dir = new URL('../examples/', import.meta.url);
+  const root = new URL('../examples/', import.meta.url);
   const failures = [];
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.pine'))) {
-    const result = transpile(readFileSync(new URL(file, dir), 'utf8'));
-    if (!result.success) {
-      failures.push(`${file}: ${result.error}`);
-      continue;
+  for (const dir of [root, new URL('community/', root)]) {
+    for (const file of readdirSync(dir).filter((f) => f.endsWith('.pine'))) {
+      const result = transpile(readFileSync(new URL(file, dir), 'utf8'));
+      if (!result.success) {
+        failures.push(`${file}: ${result.error}`);
+        continue;
+      }
+      const report = await reviewGeneratedCode(result.code);
+      if (!report.ok) failures.push(`${file}: ${report.errors.join('; ')}`);
     }
-    const report = await reviewGeneratedCode(result.code);
-    if (!report.ok) failures.push(`${file}: ${report.errors.join('; ')}`);
   }
   assert.deepEqual(failures, []);
 });
@@ -233,6 +235,78 @@ await test('names that reach JavaScript internals are rejected', async () => {
     assert.equal(result.success, false, body);
     assert.match(result.error, /reserved name/, body);
   }
+});
+
+await test('names starting with __ are ordinary names', async () => {
+  const { module } = await load('__a = close\n__b(x) => x + 1\nplot(__b(__a))');
+  check(module.run(bars).plots.plot.data, bars.close.map((v) => v + 1), 'value');
+});
+
+await test('a signed number on its own line is not a continuation', async () => {
+  const { module } = await load('f(x) =>\n    if x > 11\n        -1  // sell\n    else if x < 11\n        +1\n    else\n        0\nplot(f(close))\nv = close\n     - 1\nplot(v)');
+  const plots = Object.values(module.run(bars).plots);
+  check(plots[0].data, bars.close.map((v) => (v > 11 ? -1 : v < 11 ? 1 : 0)), 'branches');
+  check(plots[1].data, bars.close.map((v) => v - 1), 'wrapped expression');
+});
+
+await test('multiline strings keep their line breaks and line numbers', async () => {
+  const { module } = await load('s = """a "q"\n// not a comment\n  b"""\nplot(str.length(s))');
+  check(module.run(bars).plots.plot.data, bars.close.map(() => 'a "q"\n// not a comment\n  b'.length), 'length');
+  const broken = transpile('//@version=6\nindicator("t")\ns = \'\'\'x\ny\'\'\'\nz = (');
+  assert.match(broken.error, /line 5/);
+});
+
+await test('namespaces stay reachable when a parameter shares their name', async () => {
+  const { module, result } = await load('f(string timeframe) => timeframe.in_seconds(timeframe)\nplot(f("5"))');
+  assert.deepEqual(result.warnings, []);
+  check(module.run(bars).plots.plot.data, bars.close.map(() => 300), 'seconds');
+});
+
+await test('methods accept enum and na receivers', async () => {
+  const { module } = await load('enum E\n    a = "A"\nmethod label_(E e) => str.length(e)\ntype T\n    float v\nmethod val(T t) => na(t) ? -1 : t.v\nvar T t = na\nx = E.a\nplot(x.label_())\nplot(t.val())');
+  const plots = Object.values(module.run(bars).plots);
+  check(plots[0].data, bars.close.map(() => 1), 'enum');
+  check(plots[1].data, bars.close.map(() => -1), 'na object');
+});
+
+await test('negative array indexes, named table arguments, na timestamps and volume indexes', async () => {
+  const { module, result } = await load([
+    'a = array.from(1, 2, 3)',
+    'plot(a.get(-1))',
+    'var t = table.new(position.top_right, 3, 1)',
+    'table.merge_cells(table_id = t, start_column = 0, start_row = 0, end_column = 2, end_row = 0)',
+    'table.clear(table_id = t, start_column = 1, start_row = 0)',
+    'plot(timestamp("UTC", na, 1, 1, 0, 0))',
+    'plot(ta.pvi)',
+    'plot(ta.sum(close, 2))',
+  ].join('\n'));
+  assert.deepEqual(result.warnings, []);
+  const out = module.run(bars);
+  const plots = Object.values(out.plots);
+  check(plots[0].data, bars.close.map(() => 3), 'last element');
+  assert.equal(out.drawings.tables[0].cells['0,0'].endColumn, 2);
+  assert.ok(plots[1].data.every((v) => v === null || Number.isNaN(v)));
+  assert.equal(plots[2].data[0], 1);
+  assert.equal(plots[3].data[1], bars.close[0] + bars.close[1]);
+});
+
+await test('v4 input types and ticker.modify convert without noise', async () => {
+  const { module, result } = await load('a = input(3, type = input.integer)\nb = input(2.5, type = float)\nt = ticker.modify(session = session.regular, tickerid = syminfo.tickerid)\nplot(a + b)');
+  assert.deepEqual(result.warnings, ['line 5: ticker.modify returns the chart symbol']);
+  check(module.run(bars).plots.plot.data, bars.close.map(() => 5.5), 'sum');
+});
+
+await test('drawing calls accept every argument by name', async () => {
+  const { module } = await load([
+    'var t = table.new(position = position.top_right, columns = 1, rows = 1)',
+    'table.cell(table_id = t, column = 0, row = 0, text = "hi")',
+    'var l = line.new(x1 = 0, y1 = 1, x2 = 1, y2 = 2)',
+    'line.set_x2(id = l, x = 9)',
+    'plot(line.get_x2(id = l))',
+  ].join('\n'));
+  const out = module.run(bars);
+  assert.equal(out.drawings.tables[0].cells['0,0'].text, 'hi');
+  check(out.plots.plot.data, bars.close.map(() => 9), 'x2');
 });
 
 await test('built-in lookups cannot reach inherited JavaScript members', async () => {
