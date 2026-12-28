@@ -27,6 +27,7 @@ export const SIGNATURES = {
   alertcondition: spec('condition title message'),
   alert: spec('message freq'),
   timestamp: spec('year month day hour minute second'),
+  'ticker.modify': spec('tickerid session adjustment backadjustment settlement_as_close'),
   time: spec('timeframe session timezone'),
   time_close: spec('timeframe session timezone'),
   'request.security': spec('symbol timeframe expression gaps lookahead'),

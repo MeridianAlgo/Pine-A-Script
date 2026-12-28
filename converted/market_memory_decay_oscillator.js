@@ -439,6 +439,24 @@ function createRuntime() {
 
   ta.obv = (s) => ta.cum(s, Math.sign($.close - $.series('close', 1)) * $.volume);
   ta.accdist = (s) => ta.cum(s, (($.close - $.low - ($.high - $.close)) / ($.high - $.low)) * $.volume);
+  ta.iii = () => (2 * $.close - $.high - $.low) / (($.high - $.low) * $.volume);
+  ta.wvad = () => (($.close - $.open) / ($.high - $.low)) * $.volume;
+  ta.wad = (s) => {
+    const prev = $.series('close', 1);
+    const gain = $.close > prev ? $.close - Math.min($.low, prev)
+      : $.close < prev ? $.close - Math.max($.high, prev) : 0;
+    return ta.cum(s, gain);
+  };
+  // Positive / negative volume index: moves only when volume rose / fell.
+  const volumeIndex = (s, moves) => {
+    const close = $.series('close', 1);
+    if (s.bar !== $.bar) { s.prev = s.value ?? 1; s.bar = $.bar; }
+    const change = moves($.volume, $.series('volume', 1)) ? ($.close - close) / close : 0;
+    s.value = s.prev * (1 + (isNa(change) ? 0 : change));
+    return s.value;
+  };
+  ta.pvi = (s) => volumeIndex(s, (now, before) => now > before);
+  ta.nvi = (s) => volumeIndex(s, (now, before) => now < before);
   ta.pvt = (s) => {
     const prev = $.series('close', 1);
     return ta.cum(s, (($.close - prev) / prev) * $.volume);
@@ -607,6 +625,7 @@ function createRuntime() {
     const tz = typeof args[0] === 'string' ? args.shift() : undefined;
     const [y, mo, d, h = 0, mi = 0, s = 0] = args;
     const utc = Date.UTC(y, mo - 1, d, h, mi, s);
+    if (Number.isNaN(utc)) return NaN;
     const p = parts(utc, tz);
     return utc - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - utc);
   };
@@ -971,10 +990,11 @@ function installObjects($) {
 
   // --- Arrays ---------------------------------------------------------------
 
+  // Negative indexes count back from the end, as in Pine v6.
   const check = (a, i) => {
     const j = i < 0 ? a.length + i : i;
-    if (!(j >= 0 && j < a.length)) throw new Error(`Array index ${i} is out of bounds, size is ${a.length}`);
-    return Math.floor(j);
+    if (!(j >= -a.length && j < a.length)) throw new Error(`Array index ${i} is out of bounds, size is ${a.length}`);
+    return Math.floor(j < 0 ? j + a.length : j);
   };
   const numbers = (a) => a.filter((v) => !isNa(v)).map(Number);
   const ascending = (a) => numbers(a).sort((x, y) => x - y);
@@ -1349,9 +1369,11 @@ function installObjects($) {
   };
   const cellProps = ['text', 'width', 'height', 'text_color', 'text_halign', 'text_valign', 'text_size', 'bgcolor', 'tooltip', 'text_font_family', 'text_formatting'];
   const at = (t, column, row) => t.cells[`${column},${row}`] ?? (t.cells[`${column},${row}`] = { column, row });
-  table.cell = (t, ...args) => {
+  table.cell = (...args) => {
+    const p = resolve(args, ['table_id', 'column', 'row', ...cellProps]);
+    const { table_id: t } = p;
+    delete p.table_id;
     if (isNa(t)) return;
-    const p = resolve(args, ['column', 'row', ...cellProps]);
     Object.assign(at(t, p.column, p.row), p);
   };
   for (const p of cellProps) {
@@ -1367,6 +1389,27 @@ function installObjects($) {
   table.merge_cells = (t, startColumn, startRow, endColumn, endRow) => {
     if (!isNa(t)) Object.assign(at(t, startColumn, startRow), { endColumn, endRow });
   };
+  // These read plain positional arguments, so place named ones first.
+  for (const [name, signature] of [
+    ['clear', ['table_id', 'start_column', 'start_row', 'end_column', 'end_row']],
+    ['merge_cells', ['table_id', 'start_column', 'start_row', 'end_column', 'end_row']],
+  ]) {
+    const positional = table[name];
+    table[name] = (...args) => {
+      const p = resolve(args, signature);
+      return positional(...signature.map((key) => p[key]));
+    };
+  }
+  // Everything else takes plain positional arguments. Named ones are rare and are
+  // written in parameter order, so they are passed through in source order.
+  const resolvesNames = new Set(['new', 'cell', 'clear', 'merge_cells']);
+  for (const lib of [$.line, $.box, $.label, $.linefill, $.polyline, table]) {
+    for (const [name, fn] of Object.entries(lib ?? {})) {
+      if (typeof fn !== 'function' || resolvesNames.has(name)) continue;
+      lib[name] = (...args) => fn(...(args[args.length - 1] instanceof Named
+        ? [...args.slice(0, -1), ...Object.values(args[args.length - 1])] : args));
+    }
+  }
   $.table = table;
 
   const point = {
@@ -1416,6 +1459,8 @@ function installObjects($) {
   $.method = (receiver, name, candidates, args) => {
     if (candidates) {
       for (const [type, fn] of candidates) if (matches(receiver, type)) return fn(receiver, ...args);
+      // Pine allows calling a method on na; the method receives it.
+      if (isNa(receiver)) return candidates[0][1](receiver, ...args);
     }
     const kind = kindOf(receiver);
     const lib = kind === 'string' || kind === 'number' || kind === 'boolean' ? $.str : $[kind];
@@ -1705,45 +1750,45 @@ function createScript() {
     let hurst = f_clamp($c.child(15), (math.log(math.max(rs, 1)) / math.log(memoryLen)), 0, 1);
     let hurstMemory = f_clamp($c.child(16), ((hurst - 0.5) * 2.5), -(1), 1);
     let direct = math.abs((src - src$h.past(src, memoryLen)));
-    let path = NaN;
-    let efficiency = f_safeDiv($c.child(17), direct, path, 0);
-    let effScore = f_clamp($c.child(18), ((efficiency - 0.2) * 2), 0, 1);
-    let tr = ta.tr($c.state(19), true);
-    let rangeFast = ta.ema($c.state(20), tr, fastLen);
-    let rangeSlow = ta.ema($c.state(21), tr, slowLen);
-    let rangeRatio = f_safeDiv($c.child(22), rangeFast, rangeSlow, 1);
-    let rangeExpansion = f_clamp($c.child(23), ((rangeRatio - 1) / 0.8), 0, 1);
-    let rangeDecay = f_clamp($c.child(24), ((1 - rangeRatio) / 0.45), 0, 1);
+    let path = math.sum($c.state(17), math.abs((src - src$h.past(src, 1))), memoryLen);
+    let efficiency = f_safeDiv($c.child(18), direct, path, 0);
+    let effScore = f_clamp($c.child(19), ((efficiency - 0.2) * 2), 0, 1);
+    let tr = ta.tr($c.state(20), true);
+    let rangeFast = ta.ema($c.state(21), tr, fastLen);
+    let rangeSlow = ta.ema($c.state(22), tr, slowLen);
+    let rangeRatio = f_safeDiv($c.child(23), rangeFast, rangeSlow, 1);
+    let rangeExpansion = f_clamp($c.child(24), ((rangeRatio - 1) / 0.8), 0, 1);
+    let rangeDecay = f_clamp($c.child(25), ((1 - rangeRatio) / 0.45), 0, 1);
     let memoryStrength = ((((halfLifeScore * 0.35) + (math.max(hurstMemory, 0) * 0.25)) + (effScore * 0.25)) + (rangeExpansion * 0.15));
-    let decayPressure = ((((rangeDecay * 0.35) + (f_clamp($c.child(25), (age / maxHalfLife), 0, 1) * 0.25)) + (math.max(-(hurstMemory), 0) * 0.25)) + (f_clamp($c.child(26), (1 - (efficiency * 3)), 0, 1) * 0.15));
+    let decayPressure = ((((rangeDecay * 0.35) + (f_clamp($c.child(26), (age / maxHalfLife), 0, 1) * 0.25)) + (math.max(-(hurstMemory), 0) * 0.25)) + (f_clamp($c.child(27), (1 - (efficiency * 3)), 0, 1) * 0.15));
     let carryRaw = ((((impulseDir * impulseStrength) * memoryStrength) * decayCurve) * 100);
     let decayRaw = (((impulseDir * decayPressure) * impulseStrength) * 100);
-    let mmdo = ta.ema($c.state(27), (carryRaw - (decayRaw * 0.55)), smoothLen);
-    let decayLine = ta.ema($c.state(28), decayRaw, smoothLen);
-    let memoryLine = ta.ema($c.state(29), ((impulseDir * memoryStrength) * 100), smoothLen);
+    let mmdo = ta.ema($c.state(28), (carryRaw - (decayRaw * 0.55)), smoothLen);
+    let decayLine = ta.ema($c.state(29), decayRaw, smoothLen);
+    let memoryLine = ta.ema($c.state(30), ((impulseDir * memoryStrength) * 100), smoothLen);
     let carryBull = (mmdo > 25);
     let carryBear = (mmdo < -(25));
     let decaying = ((math.abs(decayLine) > (math.abs(memoryLine) * 0.65)) && (math.abs(mmdo) < math.abs(memoryLine)));
     let stateText = ((carryBull && !(decaying)) ? "BULLISH CARRY" : ((carryBear && !(decaying)) ? "BEARISH CARRY" : (decaying ? "DECAY" : "NO EDGE")));
     let scoreColor = color.from_gradient(mmdo, -(100), 100, color.rgb(220, 75, 95), color.rgb(40, 180, 120));
     let decayColor = color.rgb(240, 170, 65);
-    let h100 = $.hline(30, 100, "Upper Limit", color.new(color.gray, 92));
-    let h60 = $.hline(31, 60, "Strong Carry", color.new(color.green, 76));
-    let h25 = $.hline(32, 25, "Carry Threshold", color.new(color.green, 84));
-    let h0 = $.hline(33, 0, "Zero", color.new(color.white, 45));
-    let hm25 = $.hline(34, -(25), "Bear Carry Threshold", color.new(color.red, 84));
-    let hm60 = $.hline(35, -(60), "Strong Bear Carry", color.new(color.red, 76));
-    let hm100 = $.hline(36, -(100), "Lower Limit", color.new(color.gray, 92));
+    let h100 = $.hline(31, 100, "Upper Limit", color.new(color.gray, 92));
+    let h60 = $.hline(32, 60, "Strong Carry", color.new(color.green, 76));
+    let h25 = $.hline(33, 25, "Carry Threshold", color.new(color.green, 84));
+    let h0 = $.hline(34, 0, "Zero", color.new(color.white, 45));
+    let hm25 = $.hline(35, -(25), "Bear Carry Threshold", color.new(color.red, 84));
+    let hm60 = $.hline(36, -(60), "Strong Bear Carry", color.new(color.red, 76));
+    let hm100 = $.hline(37, -(100), "Lower Limit", color.new(color.gray, 92));
     $.fill();
     $.fill();
     $.fill();
     $.fill();
-    $.plot(37, mmdo, "Memory & Decay Score", scoreColor, 3);
-    $.plot(38, memoryLine, "Memory Potential", color.new(color.aqua, 40), 1);
-    $.plot(39, decayLine, "Decay Pressure", color.new(decayColor, 25), 2);
-    $.plot(40, ((showImpulse && newImpulse) ? (impulseDir * 95) : NaN), "Impulse Marker", color.new(scoreColor, 0), 3, "style_circles");
-    $.bgcolor(41, (carryBull ? color.new(color.green, 93) : (carryBear ? color.new(color.red, 93) : (decaying ? color.new(color.orange, 92) : NaN))));
-    const dash = $c.cell(42);
+    $.plot(38, mmdo, "Memory & Decay Score", scoreColor, 3);
+    $.plot(39, memoryLine, "Memory Potential", color.new(color.aqua, 40), 1);
+    $.plot(40, decayLine, "Decay Pressure", color.new(decayColor, 25), 2);
+    $.plot(41, ((showImpulse && newImpulse) ? (impulseDir * 95) : NaN), "Impulse Marker", color.new(scoreColor, 0), 3, "style_circles");
+    $.bgcolor(42, (carryBull ? color.new(color.green, 93) : (carryBear ? color.new(color.red, 93) : (decaying ? color.new(color.orange, 92) : NaN))));
+    const dash = $c.cell(43);
     if (!dash.ready) {
       dash.set(table.new("top_right", 2, 7, $.named({ border_width: 1 })));
     }
@@ -1763,8 +1808,8 @@ function createScript() {
       table.cell(dash.v, 0, 6, "Range Ratio", $.named({ text_color: color.white, bgcolor: color.new(color.black, 0) }));
       table.cell(dash.v, 1, 6, str.tostring(rangeRatio, "#.00"), $.named({ text_color: color.white, bgcolor: color.new(color.gray, 75) }));
     }
-    $.alertcondition(ta.crossover($c.state(43), mmdo, 25), "Bullish Carry", "MMDO entered bullish carry regime.");
-    $.alertcondition(ta.crossunder($c.state(44), mmdo, -(25)), "Bearish Carry", "MMDO entered bearish carry regime.");
+    $.alertcondition(ta.crossover($c.state(44), mmdo, 25), "Bullish Carry", "MMDO entered bullish carry regime.");
+    $.alertcondition(ta.crossunder($c.state(45), mmdo, -(25)), "Bearish Carry", "MMDO entered bearish carry regime.");
     $.alertcondition(decaying, "Impulse Decay", "MMDO detects impulse decay.");
   }
 

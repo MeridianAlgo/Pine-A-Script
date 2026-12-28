@@ -439,6 +439,24 @@ function createRuntime() {
 
   ta.obv = (s) => ta.cum(s, Math.sign($.close - $.series('close', 1)) * $.volume);
   ta.accdist = (s) => ta.cum(s, (($.close - $.low - ($.high - $.close)) / ($.high - $.low)) * $.volume);
+  ta.iii = () => (2 * $.close - $.high - $.low) / (($.high - $.low) * $.volume);
+  ta.wvad = () => (($.close - $.open) / ($.high - $.low)) * $.volume;
+  ta.wad = (s) => {
+    const prev = $.series('close', 1);
+    const gain = $.close > prev ? $.close - Math.min($.low, prev)
+      : $.close < prev ? $.close - Math.max($.high, prev) : 0;
+    return ta.cum(s, gain);
+  };
+  // Positive / negative volume index: moves only when volume rose / fell.
+  const volumeIndex = (s, moves) => {
+    const close = $.series('close', 1);
+    if (s.bar !== $.bar) { s.prev = s.value ?? 1; s.bar = $.bar; }
+    const change = moves($.volume, $.series('volume', 1)) ? ($.close - close) / close : 0;
+    s.value = s.prev * (1 + (isNa(change) ? 0 : change));
+    return s.value;
+  };
+  ta.pvi = (s) => volumeIndex(s, (now, before) => now > before);
+  ta.nvi = (s) => volumeIndex(s, (now, before) => now < before);
   ta.pvt = (s) => {
     const prev = $.series('close', 1);
     return ta.cum(s, (($.close - prev) / prev) * $.volume);
@@ -607,6 +625,7 @@ function createRuntime() {
     const tz = typeof args[0] === 'string' ? args.shift() : undefined;
     const [y, mo, d, h = 0, mi = 0, s = 0] = args;
     const utc = Date.UTC(y, mo - 1, d, h, mi, s);
+    if (Number.isNaN(utc)) return NaN;
     const p = parts(utc, tz);
     return utc - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - utc);
   };
@@ -971,10 +990,11 @@ function installObjects($) {
 
   // --- Arrays ---------------------------------------------------------------
 
+  // Negative indexes count back from the end, as in Pine v6.
   const check = (a, i) => {
     const j = i < 0 ? a.length + i : i;
-    if (!(j >= 0 && j < a.length)) throw new Error(`Array index ${i} is out of bounds, size is ${a.length}`);
-    return Math.floor(j);
+    if (!(j >= -a.length && j < a.length)) throw new Error(`Array index ${i} is out of bounds, size is ${a.length}`);
+    return Math.floor(j < 0 ? j + a.length : j);
   };
   const numbers = (a) => a.filter((v) => !isNa(v)).map(Number);
   const ascending = (a) => numbers(a).sort((x, y) => x - y);
@@ -1349,9 +1369,11 @@ function installObjects($) {
   };
   const cellProps = ['text', 'width', 'height', 'text_color', 'text_halign', 'text_valign', 'text_size', 'bgcolor', 'tooltip', 'text_font_family', 'text_formatting'];
   const at = (t, column, row) => t.cells[`${column},${row}`] ?? (t.cells[`${column},${row}`] = { column, row });
-  table.cell = (t, ...args) => {
+  table.cell = (...args) => {
+    const p = resolve(args, ['table_id', 'column', 'row', ...cellProps]);
+    const { table_id: t } = p;
+    delete p.table_id;
     if (isNa(t)) return;
-    const p = resolve(args, ['column', 'row', ...cellProps]);
     Object.assign(at(t, p.column, p.row), p);
   };
   for (const p of cellProps) {
@@ -1367,6 +1389,27 @@ function installObjects($) {
   table.merge_cells = (t, startColumn, startRow, endColumn, endRow) => {
     if (!isNa(t)) Object.assign(at(t, startColumn, startRow), { endColumn, endRow });
   };
+  // These read plain positional arguments, so place named ones first.
+  for (const [name, signature] of [
+    ['clear', ['table_id', 'start_column', 'start_row', 'end_column', 'end_row']],
+    ['merge_cells', ['table_id', 'start_column', 'start_row', 'end_column', 'end_row']],
+  ]) {
+    const positional = table[name];
+    table[name] = (...args) => {
+      const p = resolve(args, signature);
+      return positional(...signature.map((key) => p[key]));
+    };
+  }
+  // Everything else takes plain positional arguments. Named ones are rare and are
+  // written in parameter order, so they are passed through in source order.
+  const resolvesNames = new Set(['new', 'cell', 'clear', 'merge_cells']);
+  for (const lib of [$.line, $.box, $.label, $.linefill, $.polyline, table]) {
+    for (const [name, fn] of Object.entries(lib ?? {})) {
+      if (typeof fn !== 'function' || resolvesNames.has(name)) continue;
+      lib[name] = (...args) => fn(...(args[args.length - 1] instanceof Named
+        ? [...args.slice(0, -1), ...Object.values(args[args.length - 1])] : args));
+    }
+  }
   $.table = table;
 
   const point = {
@@ -1416,6 +1459,8 @@ function installObjects($) {
   $.method = (receiver, name, candidates, args) => {
     if (candidates) {
       for (const [type, fn] of candidates) if (matches(receiver, type)) return fn(receiver, ...args);
+      // Pine allows calling a method on na; the method receives it.
+      if (isNa(receiver)) return candidates[0][1](receiver, ...args);
     }
     const kind = kindOf(receiver);
     const lib = kind === 'string' || kind === 'number' || kind === 'boolean' ? $.str : $[kind];
@@ -2246,7 +2291,7 @@ function createScript() {
       return $.method(bottomLabel.v, "set_point", null, [chart.point.new(($.last_bar_time + (20 * ($.time - $.series("time", 1)))), NaN, parsedBottom)]);
     }
     function higherTimeframe($c, timeframe_$2) {
-      return ($.method(timeframe_$2, "in_seconds", null, []) > $.method(timeframe_$2, "in_seconds", null, [timeframe_$2]));
+      return (timeframe.in_seconds() > timeframe.in_seconds(timeframe_$2));
     }
     function updateTrailingExtremes($c) {
       trailing.v.top = math.max($.high, trailing.v.top);

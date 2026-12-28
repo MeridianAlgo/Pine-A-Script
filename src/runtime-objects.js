@@ -9,10 +9,11 @@ export function installObjects($) {
 
   // --- Arrays ---------------------------------------------------------------
 
+  // Negative indexes count back from the end, as in Pine v6.
   const check = (a, i) => {
     const j = i < 0 ? a.length + i : i;
-    if (!(j >= 0 && j < a.length)) throw new Error(`Array index ${i} is out of bounds, size is ${a.length}`);
-    return Math.floor(j);
+    if (!(j >= -a.length && j < a.length)) throw new Error(`Array index ${i} is out of bounds, size is ${a.length}`);
+    return Math.floor(j < 0 ? j + a.length : j);
   };
   const numbers = (a) => a.filter((v) => !isNa(v)).map(Number);
   const ascending = (a) => numbers(a).sort((x, y) => x - y);
@@ -387,9 +388,11 @@ export function installObjects($) {
   };
   const cellProps = ['text', 'width', 'height', 'text_color', 'text_halign', 'text_valign', 'text_size', 'bgcolor', 'tooltip', 'text_font_family', 'text_formatting'];
   const at = (t, column, row) => t.cells[`${column},${row}`] ?? (t.cells[`${column},${row}`] = { column, row });
-  table.cell = (t, ...args) => {
+  table.cell = (...args) => {
+    const p = resolve(args, ['table_id', 'column', 'row', ...cellProps]);
+    const { table_id: t } = p;
+    delete p.table_id;
     if (isNa(t)) return;
-    const p = resolve(args, ['column', 'row', ...cellProps]);
     Object.assign(at(t, p.column, p.row), p);
   };
   for (const p of cellProps) {
@@ -405,6 +408,27 @@ export function installObjects($) {
   table.merge_cells = (t, startColumn, startRow, endColumn, endRow) => {
     if (!isNa(t)) Object.assign(at(t, startColumn, startRow), { endColumn, endRow });
   };
+  // These read plain positional arguments, so place named ones first.
+  for (const [name, signature] of [
+    ['clear', ['table_id', 'start_column', 'start_row', 'end_column', 'end_row']],
+    ['merge_cells', ['table_id', 'start_column', 'start_row', 'end_column', 'end_row']],
+  ]) {
+    const positional = table[name];
+    table[name] = (...args) => {
+      const p = resolve(args, signature);
+      return positional(...signature.map((key) => p[key]));
+    };
+  }
+  // Everything else takes plain positional arguments. Named ones are rare and are
+  // written in parameter order, so they are passed through in source order.
+  const resolvesNames = new Set(['new', 'cell', 'clear', 'merge_cells']);
+  for (const lib of [$.line, $.box, $.label, $.linefill, $.polyline, table]) {
+    for (const [name, fn] of Object.entries(lib ?? {})) {
+      if (typeof fn !== 'function' || resolvesNames.has(name)) continue;
+      lib[name] = (...args) => fn(...(args[args.length - 1] instanceof Named
+        ? [...args.slice(0, -1), ...Object.values(args[args.length - 1])] : args));
+    }
+  }
   $.table = table;
 
   const point = {
@@ -454,6 +478,8 @@ export function installObjects($) {
   $.method = (receiver, name, candidates, args) => {
     if (candidates) {
       for (const [type, fn] of candidates) if (matches(receiver, type)) return fn(receiver, ...args);
+      // Pine allows calling a method on na; the method receives it.
+      if (isNa(receiver)) return candidates[0][1](receiver, ...args);
     }
     const kind = kindOf(receiver);
     const lib = kind === 'string' || kind === 'number' || kind === 'boolean' ? $.str : $[kind];
