@@ -3,175 +3,230 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>PineScript → JavaScript Converter</title>
+<title>Pine-A-Script: convert PineScript to JavaScript</title>
+<meta name="description" content="Convert TradingView PineScript to JavaScript and run it on a sample chart, entirely in your browser." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%231f6f54' d='M16 2l9 11h-5l8 10h-10v7h-4v-7H4l8-10H7z'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap" />
 <style>
   :root {
-    --bg: #0d1117;
-    --panel: #161b22;
-    --border: #30363d;
-    --text: #e6edf3;
-    --muted: #8b949e;
-    --accent: #2f81f7;
-    --accent-hover: #4a93f8;
-    --green: #3fb950;
-    --red: #f85149;
-    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    color-scheme: light dark;
+    --page: #eef3f0;
+    --surface: #ffffff;
+    --ink: #10231c;
+    --soft: #53675f;
+    --rule: #d2ded8;
+    --pine: #1f6f54;
+    --pine-ink: #ffffff;
+    --up: #16876a;
+    --down: #c0453d;
+    --warn: #8a5a00;
+    --sans: "Schibsted Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0c1713;
+      --surface: #13221c;
+      --ink: #e3ede8;
+      --soft: #93a89f;
+      --rule: #26392f;
+      --pine: #5cc79c;
+      --pine-ink: #08140f;
+      --up: #4cc3a0;
+      --down: #ef7a72;
+      --warn: #e2b25a;
+    }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    line-height: 1.5;
+    background: var(--page);
+    color: var(--ink);
+    font: 400 15px/1.55 var(--sans);
   }
-  header {
-    padding: 28px 24px 16px;
-    border-bottom: 1px solid var(--border);
-    text-align: center;
+  a { color: var(--pine); text-underline-offset: 3px; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 0 24px; }
+
+  header { padding-top: 20px; }
+  .brand { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .brand strong { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+  .brand svg { width: 18px; height: 18px; fill: var(--pine); }
+  .brand nav { display: flex; gap: 18px; }
+  h1 {
+    margin: 36px 0 8px;
+    font-size: clamp(2rem, 4.6vw, 3.3rem);
+    font-weight: 800;
+    line-height: 1.05;
+    letter-spacing: -0.025em;
   }
-  header h1 { margin: 0 0 6px; font-size: 1.6rem; }
-  header p { margin: 0; color: var(--muted); font-size: 0.95rem; }
-  header a { color: var(--accent); text-decoration: none; }
-  main { max-width: 1300px; margin: 0 auto; padding: 20px 24px 60px; }
-  .toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: center;
-    margin-bottom: 14px;
-  }
-  button {
+  header p { margin: 0 0 28px; max-width: 62ch; color: var(--soft); font-size: 1.05rem; }
+
+  button, input, .button {
     font: inherit;
-    cursor: pointer;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    color: var(--text);
-    padding: 8px 14px;
-    transition: background 0.12s, border-color 0.12s;
-  }
-  button:hover { border-color: var(--accent); }
-  button.primary { background: var(--accent); border-color: var(--accent); font-weight: 600; }
-  button.primary:hover { background: var(--accent-hover); }
-  select {
-    font: inherit;
-    background: var(--panel);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 8px 10px;
-  }
-  .spacer { flex: 1; }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
-  }
-  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
-  .pane {
-    display: flex;
-    flex-direction: column;
-    background: var(--panel);
-    border: 1px solid var(--border);
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--rule);
     border-radius: 8px;
-    overflow: hidden;
-    min-height: 460px;
+    padding: 9px 14px;
   }
-  .pane-head {
+  button { cursor: pointer; font-weight: 500; }
+  button:hover { border-color: var(--pine); }
+  button:disabled { cursor: default; opacity: 0.45; border-color: var(--rule); }
+  button.primary { background: var(--pine); border-color: var(--pine); color: var(--pine-ink); font-weight: 700; }
+  button.primary kbd { font: 400 0.75rem var(--mono); opacity: 0.75; margin-left: 8px; }
+  :focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+
+  .toolbar, #local { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .toolbar { margin-bottom: 14px; }
+  #examples { width: min(340px, 100%); }
+  #name { width: 180px; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: minmax(0, 1fr); }
+    button.primary kbd { display: none; }
+  }
+  .panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }
+  .panel-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
-    font-size: 0.82rem;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    gap: 10px;
+    min-height: 50px;
+    padding: 8px 12px 8px 16px;
+    border-bottom: 1px solid var(--rule);
   }
-  textarea, pre {
-    flex: 1;
+  .panel-head h2 { margin: 0; font-size: 0.95rem; font-weight: 700; }
+  .panel-head .meta { color: var(--soft); font-size: 0.85rem; margin-right: auto; }
+  .panel-head button { padding: 4px 10px; font-size: 0.85rem; }
+
+  .code { display: flex; height: clamp(340px, 52vh, 620px); }
+  .code pre, .code textarea {
     margin: 0;
-    padding: 14px;
+    padding: 12px 14px;
     border: 0;
+    border-radius: 0;
     background: transparent;
-    color: var(--text);
-    font-family: var(--mono);
-    font-size: 13px;
-    line-height: 1.55;
-    tab-size: 2;
-    resize: none;
-    overflow: auto;
+    color: var(--ink);
+    font: 400 13px/20px var(--mono);
+    tab-size: 4;
     white-space: pre;
   }
-  textarea:focus { outline: none; }
-  pre { white-space: pre; }
-  .status {
-    margin-top: 14px;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    font-size: 0.9rem;
-    display: none;
+  .code .gutter {
+    overflow: hidden;
+    flex: none;
+    min-width: 52px;
+    padding-right: 8px;
+    text-align: right;
+    color: var(--soft);
+    opacity: 0.6;
+    user-select: none;
   }
-  .status.show { display: block; }
-  .status.ok { border-color: var(--green); }
-  .status.err { border-color: var(--red); }
-  .status .label { font-weight: 600; }
-  .status.ok .label { color: var(--green); }
-  .status.err .label { color: var(--red); }
-  .status ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
-  .copied { color: var(--green); font-size: 0.8rem; }
-  input[type="text"] {
-    font: inherit;
-    background: var(--panel);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 8px 10px;
+  .code textarea, .code .output { flex: 1; min-width: 0; overflow: auto; resize: none; }
+  .code textarea:focus-visible { outline-offset: -2px; }
+  .panel.dropping { border-color: var(--pine); outline: 2px dashed var(--pine); outline-offset: -8px; }
+
+  #status { margin: 14px 0 0; color: var(--soft); }
+  #status strong { color: var(--pine); }
+  #status.err strong { color: var(--down); }
+  #status ul { margin: 6px 0 0; padding-left: 20px; }
+  #status summary { cursor: pointer; color: var(--warn); }
+
+  .preview { margin-top: 14px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 10px 16px 0; font-size: 0.85rem; }
+  .legend span::before {
+    content: "";
+    display: inline-block;
+    width: 14px;
+    height: 3px;
+    margin-right: 6px;
+    vertical-align: middle;
+    background: var(--swatch);
   }
-  #local { display: flex; flex-wrap: wrap; gap: 10px; }
-  #local[hidden] { display: none; }
+  #chart { display: block; width: 100%; padding: 4px 0; }
+  #chart text { fill: var(--soft); font: 11px var(--mono); }
+  #note { margin: 0; padding: 0 16px 12px; color: var(--soft); font-size: 0.85rem; }
+
+  footer { padding: 28px 0 40px; color: var(--soft); font-size: 0.85rem; }
+  .sandbox { position: absolute; width: 0; height: 0; border: 0; visibility: hidden; }
 </style>
 </head>
 <body>
-<header>
-  <h1>PineScript → JavaScript</h1>
-  <p>Paste your TradingView PineScript (v5/v6) and convert it to runnable JavaScript — entirely in your browser, nothing is uploaded.
-     <a href="https://github.com/MeridianAlgo/Pine-A-Script" target="_blank" rel="noopener">Source on GitHub</a></p>
+<header class="wrap">
+  <div class="brand">
+    <strong>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2l9 11h-5l8 10h-10v7h-4v-7H4l8-10H7z"/></svg>
+      Pine-A-Script
+    </strong>
+    <nav>
+      <a href="https://github.com/MeridianAlgo/Pine-A-Script#readme" target="_blank" rel="noopener">Docs</a>
+      <a href="https://github.com/MeridianAlgo/Pine-A-Script" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+  <h1>Run your TradingView script anywhere</h1>
+  <p>Paste PineScript v5 or v6 to get standalone JavaScript, then watch it run on sample bars. Everything happens in your browser and nothing is uploaded.</p>
 </header>
 
-<main>
+<main class="wrap">
   <div class="toolbar">
-    <button id="convert" class="primary">Convert →</button>
-    <select id="examples" title="Load an example"><option value="">Load example…</option></select>
+    <button id="convert" class="primary">Convert and run<kbd>Ctrl Enter</kbd></button>
+    <input id="examples" type="search" list="example-list" placeholder="Search examples" aria-label="Load an example" autocomplete="off" />
+    <datalist id="example-list"></datalist>
     <!-- Shown only under `npm run local`, which can write into the repo. -->
     <span id="local" hidden>
       <input id="name" type="text" placeholder="file name" aria-label="Example file name" />
       <button id="save">Save to examples</button>
-      <button id="pick">Add .pine files…</button>
+      <button id="pick">Add .pine files</button>
       <input id="files" type="file" accept=".pine,.txt" multiple hidden />
     </span>
-    <div class="spacer"></div>
-    <button id="copy">Copy output</button>
-    <button id="download">Download .js</button>
-    <span id="copied" class="copied"></span>
   </div>
 
   <div class="grid">
-    <div class="pane">
-      <div class="pane-head"><span>PineScript</span><span id="inMeta"></span></div>
-      <textarea id="input" spellcheck="false" placeholder="// paste your PineScript here"></textarea>
-    </div>
-    <div class="pane">
-      <div class="pane-head"><span>JavaScript</span><span id="outMeta"></span></div>
-      <pre id="output"></pre>
-    </div>
+    <section class="panel" id="source">
+      <div class="panel-head">
+        <h2>PineScript</h2>
+        <span class="meta" id="inMeta"></span>
+        <button id="open">Open file</button>
+        <input id="openFile" type="file" accept=".pine,.txt" hidden />
+      </div>
+      <div class="code">
+        <pre class="gutter" id="inGutter" aria-hidden="true"></pre>
+        <textarea id="input" wrap="off" spellcheck="false" aria-label="PineScript source" placeholder="Paste your PineScript, or drop a .pine file here"></textarea>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>JavaScript</h2>
+        <span class="meta" id="outMeta"></span>
+        <button id="copy" disabled>Copy</button>
+        <button id="download" disabled>Download</button>
+      </div>
+      <div class="code">
+        <pre class="gutter" id="outGutter" aria-hidden="true"></pre>
+        <pre class="output" id="output" tabindex="0" aria-label="Converted JavaScript"></pre>
+      </div>
+    </section>
   </div>
 
-  <div id="status" class="status"></div>
+  <div id="status" role="status"></div>
+
+  <section class="panel preview" id="preview" hidden>
+    <div class="panel-head">
+      <h2 id="title">Preview</h2>
+      <span class="meta">Sample data, not a real market</span>
+    </div>
+    <div class="legend" id="legend"></div>
+    <svg id="chart" role="img" aria-label="Chart of the converted script running on sample bars"></svg>
+    <p id="note"></p>
+  </section>
 </main>
+
+<footer class="wrap">
+  Results are not checked against TradingView. Verify numbers before you rely on them.
+  Not affiliated with TradingView.
+</footer>
 
 <script type="module">
 import { transpile } from './src/transpiler.js';
@@ -179,111 +234,327 @@ import { transpile } from './src/transpiler.js';
 const $ = (id) => document.getElementById(id);
 const input = $('input'), output = $('output'), status = $('status');
 
-const DEFAULT = `//@version=5
-indicator("SMA Crossover", overlay=true)
+const DEFAULT = `//@version=6
+indicator("Moving average crossover", overlay=true)
 
-fastLen = input.int(9, "Fast MA Length")
-slowLen = input.int(21, "Slow MA Length")
+fastLen = input.int(9, "Fast length")
+slowLen = input.int(26, "Slow length")
 
-fast = ta.sma(close, fastLen)
-slow = ta.sma(close, slowLen)
+fast = ta.ema(close, fastLen)
+slow = ta.ema(close, slowLen)
 
-bullish = ta.crossover(fast, slow)
-bearish = ta.crossunder(fast, slow)
-
-plot(fast, "Fast", color=color.aqua)
+plot(fast, "Fast", color=color.teal)
 plot(slow, "Slow", color=color.orange)
-plotshape(bullish, "Buy", shape.triangleup, location.belowbar, color.green)
-plotshape(bearish, "Sell", shape.triangledown, location.abovebar, color.red)`;
+plotshape(ta.crossover(fast, slow), "Buy", shape.triangleup, location.belowbar, color.green)
+plotshape(ta.crossunder(fast, slow), "Sell", shape.triangledown, location.abovebar, color.red)`;
 
-input.value = DEFAULT;
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const numbered = (text) => text.split('\n').map((_, i) => i + 1).join('\n');
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+// --- Editors ----------------------------------------------------------------
+function showSource() {
+  $('inGutter').textContent = numbered(input.value);
+  $('inGutter').scrollTop = input.scrollTop;
+  $('inMeta').textContent = plural(input.value.split('\n').length, 'line');
 }
 
-// ponytail: lightweight in-browser sanity check. The full multi-stage reviewer
-// is Node-only (uses node:vm); CI runs it. Here we just confirm the output parses.
-function syntaxOk(code) {
-  try {
-    const stripped = code
-      .replace(/^\s*export\s+default\s+/gm, '')
-      .replace(/^\s*export\s+(async\s+)?function\s+/gm, '$1function ')
-      .replace(/^\s*export\s+(const|let|var)\s+/gm, '$1 ')
-      .replace(/^\s*export\s*\{[^}]*\}\s*;?\s*$/gm, '')
-      .replace(/^\s*import\s.+$/gm, '');
-    new Function(stripped);
-    return null;
-  } catch (e) {
-    return e?.message || String(e);
-  }
+function showOutput(code) {
+  output.textContent = code;
+  $('outGutter').textContent = code ? numbered(code) : '';
+  $('outMeta').textContent = code ? plural(code.split('\n').length, 'line') : '';
+  $('copy').disabled = $('download').disabled = !code;
+  // The runtime comes first in the file; open at the part that is your script.
+  const at = code.indexOf('  // Runs once per bar.');
+  output.scrollTop = at < 0 ? 0 : (code.slice(0, at).split('\n').length - 1) * 20;
+  output.scrollLeft = 0;
+  $('outGutter').scrollTop = output.scrollTop;
 }
 
+input.addEventListener('input', showSource);
+input.addEventListener('scroll', () => ($('inGutter').scrollTop = input.scrollTop));
+output.addEventListener('scroll', () => ($('outGutter').scrollTop = output.scrollTop));
+
+function load(name, code) {
+  input.value = code;
+  input.scrollTop = input.scrollLeft = 0;
+  $('name').value = name;
+  showSource();
+  convert();
+}
+
+async function openFile(file) {
+  if (file) load(file.name.replace(/\.(pine|txt)$/i, ''), await file.text());
+}
+$('open').addEventListener('click', () => $('openFile').click());
+$('openFile').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+
+const source = $('source');
+source.addEventListener('dragover', (e) => { e.preventDefault(); source.classList.add('dropping'); });
+source.addEventListener('dragleave', () => source.classList.remove('dropping'));
+source.addEventListener('drop', (e) => {
+  e.preventDefault();
+  source.classList.remove('dropping');
+  openFile(e.dataTransfer.files[0]);
+});
+
+// --- Convert ----------------------------------------------------------------
 function convert() {
-  const src = input.value;
-  $('inMeta').textContent = `${src.split('\n').length} lines`;
-  const result = transpile(src);
+  const result = transpile(input.value);
   if (!result.success) {
-    output.textContent = '';
-    $('outMeta').textContent = '';
-    status.className = 'status show err';
-    status.innerHTML = `<span class="label">Conversion failed</span> — ${escapeHtml(result.error)}`;
+    showOutput('');
+    stopPreview();
+    $('preview').hidden = true;
+    status.className = 'err';
+    status.innerHTML = `<strong>Could not convert.</strong> ${escapeHtml(result.error)}`;
     return;
   }
-  output.textContent = result.code;
-  $('outMeta').textContent = `${result.code.split('\n').length} lines`;
-  const syntaxErr = syntaxOk(result.code);
-  if (syntaxErr) {
-    status.className = 'status show err';
-    status.innerHTML = `<span class="label">Converted with a syntax issue</span><ul><li>${escapeHtml(syntaxErr)}</li></ul>`;
-  } else {
-    status.className = 'status show ok';
-    const warnings = result.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('');
-    status.innerHTML = `<span class="label">Converted</span> — output parses cleanly. Use the buttons above to copy or download.${warnings ? `<ul>${warnings}</ul>` : ''}`;
-  }
+  showOutput(result.code);
+  status.className = '';
+  const warnings = result.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('');
+  status.innerHTML = '<strong>Converted.</strong>' + (warnings
+    ? `<details><summary>${plural(result.warnings.length, 'thing')} could not be reproduced exactly</summary><ul>${warnings}</ul></details>`
+    : '');
+  preview(result.code);
 }
 
 $('convert').addEventListener('click', convert);
-input.addEventListener('keydown', (e) => {
+document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); convert(); }
 });
 
 $('copy').addEventListener('click', async () => {
-  if (!output.textContent) return;
   await navigator.clipboard.writeText(output.textContent);
-  $('copied').textContent = 'Copied!';
-  setTimeout(() => ($('copied').textContent = ''), 1500);
+  $('copy').textContent = 'Copied';
+  setTimeout(() => ($('copy').textContent = 'Copy'), 1500);
 });
 
 $('download').addEventListener('click', () => {
-  if (!output.textContent) return;
-  const blob = new Blob([output.textContent], { type: 'text/javascript' });
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'converted.js';
+  a.href = URL.createObjectURL(new Blob([output.textContent], { type: 'text/javascript' }));
+  a.download = `${$('name').value || 'converted'}.js`;
   a.click();
   URL.revokeObjectURL(a.href);
 });
 
-// Populate examples from examples/manifest.json (written by the Pages workflow,
-// or served by tools/server.js).
-function loadExampleList() {
-  return fetch('./examples/manifest.json')
-    .then(r => r.ok ? r.json() : [])
-    .then(list => {
-      const sel = $('examples');
-      sel.length = 1;
-      for (const name of list) {
-        const opt = document.createElement('option');
-        opt.value = name;
-        opt.textContent = name.replace(/\.pine$/, '').replace(/_/g, ' ');
-        sel.appendChild(opt);
-      }
-    })
-    .catch(() => {});
+// --- Preview ----------------------------------------------------------------
+function sampleBars(count = 600) {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const data = { open: [], high: [], low: [], close: [], volume: [], time: [] };
+  let price = 100, drift = 0;
+  for (let i = 0; i < count; i++) {
+    const open = price;
+    drift = drift * 0.95 + (random() - 0.5) * 0.25;
+    price = Math.max(5, open + drift + (random() - 0.5) * 1.8);
+    data.open.push(open);
+    data.close.push(price);
+    data.high.push(Math.max(open, price) + random() * 0.9);
+    data.low.push(Math.min(open, price) - random() * 0.9);
+    data.volume.push(1000 + random() * 5000);
+    data.time.push(1704067200000 + i * 3600000);
+  }
+  return data;
 }
-loadExampleList();
+const bars = sampleBars();
 
+let sandbox = null, listener = null, deadline = 0, last = null;
+
+function stopPreview() {
+  clearTimeout(deadline);
+  removeEventListener('message', listener);
+  sandbox?.remove();
+  sandbox = null;
+}
+
+// The converted code comes from a script that may be someone else's, so it runs
+// in a worker inside a sandboxed frame: a separate origin with no network.
+function preview(code) {
+  stopPreview();
+  const job = `${code.replace(/^export .*$/gm, '')}
+try {
+  const r = run(${JSON.stringify(bars)});
+  const list = (o) => Object.values(o);
+  postMessage({
+    title: r.indicator?.title, overlay: Boolean(r.indicator?.overlay),
+    plots: list(r.plots), shapes: list(r.plotshapes), lines: list(r.hlines),
+    drawings: Object.values(r.drawings).reduce((n, d) => n + (d?.length ?? 0), 0),
+  });
+} catch (error) {
+  postMessage({ error: String(error?.message ?? error) });
+}`;
+  const host = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:">
+<script>
+  addEventListener('message', (e) => {
+    const worker = new Worker(URL.createObjectURL(new Blob([e.data], { type: 'text/javascript' })));
+    worker.onmessage = (m) => parent.postMessage(m.data, '*');
+    worker.onerror = (w) => parent.postMessage({ error: w.message }, '*');
+  });
+  parent.postMessage({ ready: true }, '*');
+<\/script>`;
+
+  const fail = (message) => {
+    stopPreview();
+    last = null;
+    $('preview').hidden = false;
+    $('title').textContent = 'Preview';
+    $('legend').innerHTML = '';
+    $('chart').replaceChildren();
+    $('chart').setAttribute('height', 0);
+    $('note').textContent = message;
+  };
+  listener = (e) => {
+    if (e.source !== sandbox?.contentWindow) return;
+    if (e.data.ready) return sandbox.contentWindow.postMessage(job, '*');
+    if (e.data.error) return fail(`The script stopped while running: ${e.data.error}`);
+    stopPreview();
+    last = e.data;
+    $('preview').hidden = false;
+    draw();
+  };
+  addEventListener('message', listener);
+  deadline = setTimeout(() => fail('The preview took longer than 10 seconds and was stopped.'), 10000);
+  sandbox = document.createElement('iframe');
+  sandbox.className = 'sandbox';
+  sandbox.sandbox = 'allow-scripts';
+  sandbox.srcdoc = host;
+  document.body.append(sandbox);
+}
+
+const SERIES_COLORS = ['#2962ff', '#ff9800', '#9c27b0', '#00897b', '#e91e63', '#795548'];
+const isColor = (c) => typeof c === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c);
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+
+function draw() {
+  if (!last) return;
+  const { plots, shapes, lines, overlay, drawings } = last;
+  const width = Math.max(320, $('chart').parentElement.clientWidth);
+  const AXIS = 62;
+  const count = Math.min(220, Math.floor((width - AXIS) / 6));
+  const start = bars.close.length - count;
+  const step = (width - AXIS) / count;
+  const x = (i) => (i - start + 0.5) * step;
+  const colorOf = (item, i) => (isColor(item.color) ? item.color : SERIES_COLORS[i % SERIES_COLORS.length]);
+  const shown = (data) => data.slice(start);
+
+  const below = !overlay && (plots.some((p) => shown(p.data).some(finite)) || lines.length > 0);
+  const price = { top: 10, height: below ? 260 : 380 };
+  const lower = { top: price.top + price.height + 24, height: 170 };
+  const height = below ? lower.top + lower.height + 10 : price.top + price.height + 10;
+
+  // A pane maps values to pixels over everything drawn in it.
+  const pane = ({ top, height: h }, values) => {
+    let min = Infinity, max = -Infinity;
+    for (const v of values) if (finite(v)) { min = Math.min(min, v); max = Math.max(max, v); }
+    if (min === Infinity) { min = 0; max = 1; }
+    const pad = (max - min || Math.abs(max) || 1) * 0.08;
+    min -= pad; max += pad;
+    const y = (v) => top + ((max - v) / (max - min)) * h;
+    const digits = max - min > 100 ? 0 : max - min > 1 ? 2 : 4;
+    const grid = [0, 1, 2, 3, 4].map((n) => {
+      const v = max - ((max - min) * n) / 4;
+      return `<line x1="0" x2="${width - AXIS}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--rule)"/>
+        <text x="${width - AXIS + 6}" y="${y(v) + 4}">${v.toFixed(digits)}</text>`;
+    }).join('');
+    return { y, grid, top, height: h };
+  };
+
+  const own = [...plots.flatMap((p) => shown(p.data)), ...lines.map((l) => l.price)];
+  const main = pane(price, [...shown(bars.high), ...shown(bars.low), ...(below ? [] : own)]);
+  const sub = below ? pane(lower, own) : null;
+  const target = sub ?? main;
+
+  let svg = main.grid + (sub?.grid ?? '');
+  for (let i = start; i < bars.close.length; i++) {
+    const [o, h, l, c] = [bars.open[i], bars.high[i], bars.low[i], bars.close[i]];
+    const color = c >= o ? 'var(--up)' : 'var(--down)';
+    svg += `<line x1="${x(i)}" x2="${x(i)}" y1="${main.y(h)}" y2="${main.y(l)}" style="stroke:${color}"/>
+      <rect x="${x(i) - step * 0.32}" width="${step * 0.64}" y="${main.y(Math.max(o, c))}" height="${Math.max(1, Math.abs(main.y(o) - main.y(c)))}" style="fill:${color}"/>`;
+  }
+
+  for (const [i, line] of lines.entries()) {
+    if (!finite(line.price)) continue;
+    svg += `<line x1="0" x2="${width - AXIS}" y1="${target.y(line.price)}" y2="${target.y(line.price)}" stroke="${colorOf(line, i + 3)}" stroke-dasharray="5 4"/>`;
+  }
+
+  for (const [i, plot] of plots.entries()) {
+    const color = colorOf(plot, i);
+    const style = String(plot.style ?? '');
+    let d = '', pen = false;
+    for (let b = start; b < bars.close.length; b++) {
+      const v = plot.data[b];
+      if (!finite(v)) { pen = false; continue; }
+      if (/histogram|columns/.test(style)) {
+        const zero = Math.min(target.top + target.height, Math.max(target.top, target.y(0)));
+        svg += `<rect x="${x(b) - step * 0.3}" width="${step * 0.6}" y="${Math.min(zero, target.y(v))}" height="${Math.abs(zero - target.y(v))}" fill="${color}"/>`;
+      } else if (/circles|cross/.test(style)) {
+        svg += `<circle cx="${x(b)}" cy="${target.y(v)}" r="2" fill="${color}"/>`;
+      } else {
+        d += `${pen ? 'L' : 'M'}${x(b).toFixed(1)} ${target.y(v).toFixed(1)}`;
+        pen = true;
+      }
+    }
+    if (d) svg += `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round"/>`;
+  }
+
+  for (const [i, shape] of shapes.entries()) {
+    const under = /below|bottom/.test(String(shape.location));
+    for (let b = start; b < bars.close.length; b++) {
+      if (!shape.data[b]) continue;
+      const cy = under ? main.y(bars.low[b]) + 8 : main.y(bars.high[b]) - 8;
+      const tip = under ? -5 : 5;
+      svg += `<path d="M${x(b)} ${cy + tip}l4.5 ${-tip * 1.7}h-9z" fill="${colorOf(shape, i + 1)}"/>`;
+    }
+  }
+
+  const chart = $('chart');
+  chart.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  chart.setAttribute('height', height);
+  chart.innerHTML = svg;
+
+  $('title').textContent = last.title || 'Preview';
+  $('legend').innerHTML = [...plots, ...shapes].map((item, i) =>
+    `<span style="--swatch:${colorOf(item, i < plots.length ? i : i - plots.length + 1)}">${escapeHtml(item.title)}</span>`).join('');
+  $('note').textContent = plots.length || shapes.length || lines.length
+    ? (drawings ? `This preview does not draw the script's ${plural(drawings, 'line, box, label or table object')}.` : '')
+    : drawings
+      ? `This script only creates lines, boxes, labels or tables, which this preview does not draw. It made ${drawings}.`
+      : 'This script produced no plots on the sample data. It may need a particular symbol or timeframe.';
+}
+
+let resize = 0;
+new ResizeObserver(() => {
+  cancelAnimationFrame(resize);
+  resize = requestAnimationFrame(draw);
+}).observe($('preview'));
+
+// --- Examples ---------------------------------------------------------------
+// examples/manifest.json is written by the Pages workflow, or served by
+// tools/server.js.
+let examples = new Map();
+async function loadExampleList() {
+  const response = await fetch('./examples/manifest.json').catch(() => null);
+  const files = response?.ok ? await response.json() : [];
+  examples = new Map(files.map((file) => [file.replace(/\.pine$/, ''), file]));
+  $('example-list').innerHTML = [...examples.keys()].map((name) => `<option value="${escapeHtml(name)}"></option>`).join('');
+  $('examples').placeholder = examples.size ? `Search ${examples.size} examples` : 'No examples found';
+  $('examples').disabled = !examples.size;
+}
+
+$('examples').addEventListener('input', async (e) => {
+  const name = e.target.value;
+  const file = examples.get(name);
+  if (!file) return;
+  const response = await fetch('./examples/' + encodeURIComponent(file));
+  if (response.ok) {
+    load(name, await response.text());
+    e.target.blur();
+  }
+});
+// Clear on focus so the whole list is offered again.
+$('examples').addEventListener('focus', (e) => (e.target.value = ''));
+
+// --- Saving (local server only) ---------------------------------------------
 async function save(name, code, overwrite = false) {
   const res = await fetch('./save', {
     method: 'POST',
@@ -300,40 +571,34 @@ async function saveAll(scripts) {
   const lines = [];
   let failed = false;
   for (const [name, code] of scripts) {
-    const body = await save(name, code).catch(e => ({ error: e.message }));
+    const body = await save(name, code).catch((e) => ({ error: e.message }));
     const problems = body.error ? [body.error] : body.errors;
     failed ||= problems.length > 0;
     const summary = body.error ? 'not saved'
       : body.ok ? `saved and converted to converted/${body.name}.js` : 'saved, but conversion failed';
-    const notes = [...problems, ...(body.warnings ?? [])].map(n => `<li>${escapeHtml(n)}</li>`).join('');
+    const notes = [...problems, ...(body.warnings ?? [])].map((n) => `<li>${escapeHtml(n)}</li>`).join('');
     lines.push(`<li>${escapeHtml(body.name ?? name)}: ${summary}${notes ? `<ul>${notes}</ul>` : ''}</li>`);
   }
-  status.className = `status show ${failed ? 'err' : 'ok'}`;
-  status.innerHTML = `<span class="label">${scripts.length} script(s) processed</span><ul>${lines.join('')}</ul>`;
+  status.className = failed ? 'err' : '';
+  status.innerHTML = `<strong>${plural(scripts.length, 'script')} processed.</strong><ul>${lines.join('')}</ul>`;
   await loadExampleList();
 }
 
 $('save').addEventListener('click', () => saveAll([[$('name').value, input.value]]));
 $('pick').addEventListener('click', () => $('files').click());
 $('files').addEventListener('change', async (e) => {
-  const scripts = await Promise.all([...e.target.files].map(async f => [f.name.replace(/\.(pine|txt)$/i, ''), await f.text()]));
+  const scripts = await Promise.all([...e.target.files].map(async (f) => [f.name.replace(/\.(pine|txt)$/i, ''), await f.text()]));
   e.target.value = '';
   if (scripts.length) await saveAll(scripts);
 });
 
 fetch('./local')
-  .then(r => r.ok ? r.json() : null)
-  .then(info => { if (info?.save) $('local').hidden = false; })
+  .then((r) => (r.ok ? r.json() : null))
+  .then((info) => { if (info?.save) $('local').hidden = false; })
   .catch(() => {});
 
-$('examples').addEventListener('change', async (e) => {
-  const file = e.target.value;
-  if (!file) return;
-  const res = await fetch('./examples/' + file);
-  if (res.ok) { input.value = await res.text(); $('name').value = file.replace(/\.pine$/, ''); convert(); }
-});
-
-convert();
+loadExampleList();
+load('', DEFAULT);
 </script>
 </body>
 </html>
