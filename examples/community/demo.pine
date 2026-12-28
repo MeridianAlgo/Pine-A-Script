@@ -1,0 +1,30 @@
+//@version=6
+indicator("Demo EMA Cross", overlay = true)
+
+length = input.int(14, "Length")
+fastLength = input.int(5, "Fast length")
+slowLength = input.int(length, "Slow length")
+
+fast = ta.ema(close, fastLength)
+slow = ta.ema(close, slowLength)
+spread = fast - slow
+rsiValue = ta.rsi(close, 14)
+atrValue = ta.atr(14)
+
+plot(fast, "Fast EMA", color = color.new(color.green, 0), linewidth = 2)
+plot(slow, "Slow EMA", color = color.red, linewidth = 2)
+plot(spread, "Spread", color = color.gray, style = plot.style_histogram)
+plotshape(ta.crossover(fast, slow), "Bull cross", style = shape.triangleup,
+     location = location.belowbar, color = color.green)
+plotshape(ta.crossunder(fast, slow), "Bear cross", style = shape.triangledown,
+     location = location.abovebar, color = color.red)
+hline(0, "Zero", color.silver)
+
+var int crosses = 0
+if ta.crossover(fast, slow) or ta.crossunder(fast, slow)
+    crosses += 1
+
+if crosses == 1
+    alert("first EMA cross", alert.freq_once_per_bar_close)
+
+plot(crosses, "Crosses", color = color.blue)

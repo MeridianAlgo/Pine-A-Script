@@ -1,0 +1,497 @@
+//@version=6
+// TapePulse — Free CME Futures Session Levels, 5-Year Probability HUD & AI Agent JSON Packet (ES / NQ / GC / CL)
+// License: Mozilla Public License 2.0 (MPL-2.0) — Copyright (c) 2026 TapePulse (BALIRICA INC)
+// Source: 1,277 NY RTH & 1,281 ASIA CME Globex 1-minute sessions (2022-01-03 to 2026-12-14, roll days excluded)
+// Computes all session price levels, causal session states, and optional AI agent JSON packets strictly from
+// your own TradingView chart bars (zero external raw feeds, zero repainting, zero lookahead).
+// Informational & educational tools only. Not financial advice. Futures trading involves substantial risk of loss.
+indicator("TapePulse · CME Session Levels & 5Y Playbook HUD", shorttitle = "TapePulse HUD", overlay = true)
+
+// ---- User Inputs
+string gLevels = "Session Levels (America/New_York)"
+bool   iShowOrb15  = input.bool(true,  "ORB15 (09:30-09:45 ET)", group = gLevels)
+bool   iShowIb60   = input.bool(true,  "IB60 (09:30-10:30 ET)", group = gLevels)
+bool   iShowR89    = input.bool(true,  "8-9 AM ET Range + Midpoint", group = gLevels)
+bool   iShowR90    = input.bool(true,  "90m Pre-RTH (08:00-09:30 ET) + Midpoint", group = gLevels)
+bool   iShowPdhPdl = input.bool(true,  "Previous NY RTH High / Low (PDH / PDL)", group = gLevels)
+bool   iShowPdc    = input.bool(true,  "Yesterday's Close (PDC)", group = gLevels)
+bool   iShowVwap   = input.bool(true,  "Session VWAP + 2-Sigma Bands", group = gLevels)
+
+string gHud = "5-Year CME Probability HUD"
+bool   iShowHud       = input.bool(true,  "Show 5Y Probability Table", group = gHud)
+bool   iShowLevelNums = input.bool(true,  "Show Active Level Prices in HUD", group = gHud)
+string iMarketOvr  = input.string("AUTO", "Market Table", options = ["AUTO", "ES", "NQ", "GC", "CL"], group = gHud)
+string iSessionHud = input.string("NY RTH", "HUD Session Focus", options = ["NY RTH", "ASIA"], group = gHud)
+string iHudPos     = input.string("Top Right", "Table Position", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = gHud)
+
+string gAgent = "AI Agent JSON Packet (Non-Repainting)"
+string iAlertMode  = input.string("Session events only", "Send JSON packet", options = ["Off", "Session events only", "Every bar close"], group = gAgent, tooltip = "Create ONE alert with condition 'Any alert() function call' and your local or automation webhook URL. Emits schema tapepulse-hud/v1 on closed bars only.")
+int    iRecentBars = input.int(5, "Recent candles in packet", minval = 1, maxval = 10, group = gAgent)
+bool   iShowState  = input.bool(true, "Show live session state row in HUD", group = gAgent)
+
+// ---- Palette (TapePulse Dark Theme)
+color cBg     = #0e0e0f
+color cPanel  = #151516
+color cBorder = #262628
+color cText   = #f2f2f0
+color cMuted  = #8b8b90
+color cLime   = #c8ff3d
+color cBuy    = #3ddc97
+color cWarn   = #f5b942
+color cSell   = #ff5d6c
+color cCyan   = #38bdf8
+color cPurple = #c084fc
+
+// ---- Market Root Detection (maps micros MES/MNQ/MGC/MCL -> ES/NQ/GC/CL)
+resolveMarket(string rootSym, string ovr) =>
+    if ovr != "AUTO"
+        ovr
+    else
+        string r = str.upper(rootSym)
+        if str.contains(r, "NQ")
+            "NQ"
+        else if str.contains(r, "GC") or str.contains(r, "MGC")
+            "GC"
+        else if str.contains(r, "CL") or str.contains(r, "MCL")
+            "CL"
+        else
+            "ES"
+
+string mkt = resolveMarket(syminfo.root, iMarketOvr)
+
+// ---- Session Windows (New York RTH + CME Asia UTC)
+bool inNyRth     = not na(time(timeframe.period, "0930-1600:23456", "America/New_York"))
+bool inOrb15     = not na(time(timeframe.period, "0930-0945:23456", "America/New_York"))
+bool inIb60      = not na(time(timeframe.period, "0930-1030:23456", "America/New_York"))
+bool inR89       = not na(time(timeframe.period, "0800-0900:23456", "America/New_York"))
+bool inR89Eval   = not na(time(timeframe.period, "0900-1600:23456", "America/New_York"))
+bool inR90       = not na(time(timeframe.period, "0800-0930:23456", "America/New_York"))
+bool inAsia      = not na(time(timeframe.period, "0000-0700:23456", "UTC"))
+bool inAsiaOrb15 = not na(time(timeframe.period, "0000-0015:23456", "UTC"))
+bool inAsiaIb60  = not na(time(timeframe.period, "0000-0100:23456", "UTC"))
+
+bool newNyDay   = inNyRth and not inNyRth[1]
+bool newAsiaDay = inAsia  and not inAsia[1]
+bool newR89     = inR89   and not inR89[1]
+bool newR90     = inR90   and not inR90[1]
+
+string activeSess = inNyRth ? "NY" : inAsia ? "ASIA" : "ETH"
+
+// ---- Track Session Levels Strictly Causally From Chart Bars
+var float nyHi = na
+var float nyLo = na
+var float pdh  = na
+var float pdl  = na
+var float lastNyClose  = na
+var float priorNyClose = na
+var float nyOpenPx     = na
+
+var float orbHi = na
+var float orbLo = na
+var float ibHi  = na
+var float ibLo  = na
+var float r89Hi = na
+var float r89Lo = na
+var float r90Hi = na
+var float r90Lo = na
+var float asiaOrbHi = na
+var float asiaOrbLo = na
+var float asiaIbHi  = na
+var float asiaIbLo  = na
+
+// ---- Causal Session Break & Sweep State Latches (Closed Bars Only)
+var bool orbHighBrk = false
+var bool orbLowBrk  = false
+var bool ibHighBrk  = false
+var bool ibLowBrk   = false
+var bool r89HighSwp = false
+var bool r89LowSwp  = false
+var bool r89MidHit  = false
+var bool r90HighSwp = false
+var bool r90LowSwp  = false
+var bool r90MidHit  = false
+var bool gapFilled  = false
+
+if newR89
+    r89Hi := high
+    r89Lo := low
+    r89HighSwp := false
+    r89LowSwp  := false
+    r89MidHit  := false
+else if inR89
+    r89Hi := math.max(r89Hi, high)
+    r89Lo := math.min(r89Lo, low)
+
+if newR90
+    r90Hi := high
+    r90Lo := low
+    r90HighSwp := false
+    r90LowSwp  := false
+    r90MidHit  := false
+else if inR90
+    r90Hi := math.max(r90Hi, high)
+    r90Lo := math.min(r90Lo, low)
+
+if newNyDay
+    if not na(nyHi) and not na(nyLo)
+        pdh := nyHi
+        pdl := nyLo
+    if not na(lastNyClose)
+        priorNyClose := lastNyClose
+    nyOpenPx   := open
+    nyHi       := high
+    nyLo       := low
+    orbHi      := high
+    orbLo      := low
+    ibHi       := high
+    ibLo       := low
+    orbHighBrk := false
+    orbLowBrk  := false
+    ibHighBrk  := false
+    ibLowBrk   := false
+    gapFilled  := false
+else if inNyRth
+    nyHi := math.max(nyHi, high)
+    nyLo := math.min(nyLo, low)
+    if inOrb15
+        orbHi := math.max(orbHi, high)
+        orbLo := math.min(orbLo, low)
+    if inIb60
+        ibHi := math.max(ibHi, high)
+        ibLo := math.min(ibLo, low)
+
+if inNyRth and barstate.isconfirmed
+    lastNyClose := close
+
+if newAsiaDay
+    asiaOrbHi := high
+    asiaOrbLo := low
+    asiaIbHi  := high
+    asiaIbLo  := low
+else if inAsia
+    if inAsiaOrb15
+        asiaOrbHi := math.max(asiaOrbHi, high)
+        asiaOrbLo := math.min(asiaOrbLo, low)
+    if inAsiaIb60
+        asiaIbHi := math.max(asiaIbHi, high)
+        asiaIbLo := math.min(asiaIbLo, low)
+
+float r89Mid = (not na(r89Hi) and not na(r89Lo)) ? (r89Hi + r89Lo) * 0.5 : na
+float r90Mid = (not na(r90Hi) and not na(r90Lo)) ? (r90Hi + r90Lo) * 0.5 : na
+
+// Active prior completed NY RTH session levels (strictly causal: uses last completed RTH during pre-market/ETH)
+float dispPdh = inNyRth ? pdh : (not na(nyHi) ? nyHi : pdh)
+float dispPdl = inNyRth ? pdl : (not na(nyLo) ? nyLo : pdl)
+float dispPdc = inNyRth ? priorNyClose : (not na(lastNyClose) ? lastNyClose : priorNyClose)
+
+// ---- Session VWAP + 2-Sigma Bands & Volatility Context (Zero Lookahead)
+[vwapVal, vwapUp2, vwapDn2] = ta.vwap(hlc3, newNyDay, 2.0)
+float asiaVwapVal = ta.vwap(hlc3, newAsiaDay)
+float atr14    = ta.atr(14)
+float volAvg20 = ta.sma(volume, 20)
+float relVol   = volAvg20 > 0 ? volume / volAvg20 : na
+float adr20    = request.security(syminfo.tickerid, "D", ta.sma(high - low, 20)[1], lookahead = barmerge.lookahead_on)
+
+float vwapStdev = not na(vwapUp2) and not na(vwapVal) ? (vwapUp2 - vwapVal) * 0.5 : na
+float vwapZ     = not na(vwapStdev) and vwapStdev > 0 ? (close - vwapVal) / vwapStdev : na
+
+// ---- Canonical ADR Width Buckets (Matches TapePulse 5Y CME Playbook Methodology)
+float gapPts      = not na(nyOpenPx) and not na(priorNyClose) ? nyOpenPx - priorNyClose : na
+float gapAbsAdr   = not na(gapPts) and not na(adr20) and adr20 > 0 ? math.abs(gapPts) / adr20 : na
+string gapBucket  = na(gapAbsAdr) ? "NA" : gapAbsAdr < 0.25 ? "SMALL" : gapAbsAdr < 0.60 ? "MEDIUM" : "LARGE"
+string gapDir     = na(gapPts) ? "NA" : gapPts > 0 ? "UP" : gapPts < 0 ? "DOWN" : "FLAT"
+
+float orbWidthAdr = not na(orbHi) and not na(orbLo) and not na(adr20) and adr20 > 0 ? (orbHi - orbLo) / adr20 : na
+string orbBucket  = na(orbWidthAdr) ? "NA" : orbWidthAdr < 0.30 ? "TIGHT" : orbWidthAdr < 0.55 ? "NORMAL" : "WIDE"
+
+float ibWidthAdr  = not na(ibHi) and not na(ibLo) and not na(adr20) and adr20 > 0 ? (ibHi - ibLo) / adr20 : na
+string ibBucket   = na(ibWidthAdr) ? "NA" : ibWidthAdr < 0.50 ? "TIGHT" : ibWidthAdr < 0.85 ? "NORMAL" : "WIDE"
+
+float r89WidthAdr = not na(r89Hi) and not na(r89Lo) and not na(adr20) and adr20 > 0 ? (r89Hi - r89Lo) / adr20 : na
+string r89Bucket  = na(r89WidthAdr) ? "NA" : r89WidthAdr < 0.20 ? "TIGHT" : r89WidthAdr < 0.35 ? "NORMAL" : "WIDE"
+
+float r90WidthAdr = not na(r90Hi) and not na(r90Lo) and not na(adr20) and adr20 > 0 ? (r90Hi - r90Lo) / adr20 : na
+string r90Bucket  = na(r90WidthAdr) ? "NA" : r90WidthAdr < 0.25 ? "TIGHT" : r90WidthAdr < 0.45 ? "NORMAL" : "WIDE"
+
+// ---- Non-Repainting Session Event Detection (Evaluated Only On Closed Bars)
+bool orbHighEvt = false
+bool orbLowEvt  = false
+bool orbBothEvt = false
+bool ibHighEvt  = false
+bool ibLowEvt   = false
+bool ibBothEvt  = false
+bool r89HighEvt = false
+bool r89LowEvt  = false
+bool r90HighEvt = false
+bool r90LowEvt  = false
+
+if barstate.isconfirmed
+    if inNyRth and not na(priorNyClose) and low <= priorNyClose and high >= priorNyClose
+        gapFilled := true
+
+    if inNyRth and not inOrb15 and not na(orbHi) and not na(orbLo)
+        bool prevOrbBoth = orbHighBrk and orbLowBrk
+        if high > orbHi and not orbHighBrk
+            orbHighBrk := true
+            orbHighEvt := true
+        if low < orbLo and not orbLowBrk
+            orbLowBrk := true
+            orbLowEvt := true
+        if orbHighBrk and orbLowBrk and not prevOrbBoth
+            orbBothEvt := true
+
+    if inNyRth and not inIb60 and not na(ibHi) and not na(ibLo)
+        bool prevIbBoth = ibHighBrk and ibLowBrk
+        if high > ibHi and not ibHighBrk
+            ibHighBrk := true
+            ibHighEvt := true
+        if low < ibLo and not ibLowBrk
+            ibLowBrk := true
+            ibLowEvt := true
+        if ibHighBrk and ibLowBrk and not prevIbBoth
+            ibBothEvt := true
+
+    if inR89Eval and not na(r89Hi) and not na(r89Lo)
+        if high > r89Hi and not r89HighSwp
+            r89HighSwp := true
+            r89HighEvt := true
+        if low < r89Lo and not r89LowSwp
+            r89LowSwp := true
+            r89LowEvt := true
+        if (r89HighSwp or r89LowSwp) and not na(r89Mid) and low <= r89Mid and high >= r89Mid
+            r89MidHit := true
+
+    if inNyRth and not na(r90Hi) and not na(r90Lo)
+        if high > r90Hi and not r90HighSwp
+            r90HighSwp := true
+            r90HighEvt := true
+        if low < r90Lo and not r90LowSwp
+            r90LowSwp := true
+            r90LowEvt := true
+        if (r90HighSwp or r90LowSwp) and not na(r90Mid) and low <= r90Mid and high >= r90Mid
+            r90MidHit := true
+
+bool vwapHiEvt = barstate.isconfirmed and inNyRth and not na(vwapZ) and vwapZ >= 2.0 and (na(vwapZ[1]) or vwapZ[1] < 2.0)
+bool vwapLoEvt = barstate.isconfirmed and inNyRth and not na(vwapZ) and vwapZ <= -2.0 and (na(vwapZ[1]) or vwapZ[1] > -2.0)
+
+string orbState    = not inNyRth ? "IDLE" : inOrb15 ? "FORMING" : orbHighBrk and orbLowBrk ? "BOTH_SIDES" : orbHighBrk ? "BREAK_HIGH" : orbLowBrk ? "BREAK_LOW" : "INSIDE"
+string ibState     = not inNyRth ? "IDLE" : inIb60  ? "FORMING" : ibHighBrk  and ibLowBrk  ? "BOTH_SIDES" : ibHighBrk  ? "BREAK_HIGH" : ibLowBrk  ? "BREAK_LOW" : "INSIDE"
+string r89State    = inR89 ? "FORMING" : not inR89Eval or na(r89Hi) ? "IDLE" : r89HighSwp and r89LowSwp ? "BOTH_SIDES" : r89HighSwp ? "SWEEP_HIGH" : r89LowSwp ? "SWEEP_LOW" : "INSIDE"
+string r90State    = inR90 ? "FORMING" : not inNyRth or na(r90Hi) ? "IDLE" : r90HighSwp and r90LowSwp ? "BOTH_SIDES" : r90HighSwp ? "SWEEP_HIGH" : r90LowSwp ? "SWEEP_LOW" : "INSIDE"
+string vwapStretch = na(vwapZ) ? "NA" : vwapZ >= 2.0 ? "ABOVE_2SIGMA" : vwapZ <= -2.0 ? "BELOW_2SIGMA" : "INSIDE"
+
+string eventStr = ibBothEvt ? "IB60_BOTH_SIDES" : ibHighEvt ? "IB60_BREAK_HIGH" : ibLowEvt ? "IB60_BREAK_LOW" : orbBothEvt ? "ORB15_BOTH_SIDES" : orbHighEvt ? "ORB15_BREAK_HIGH" : orbLowEvt ? "ORB15_BREAK_LOW" : vwapHiEvt ? "VWAP_2SIGMA_HIGH" : vwapLoEvt ? "VWAP_2SIGMA_LOW" : r89HighEvt ? "R89_SWEEP_HIGH" : r89LowEvt ? "R89_SWEEP_LOW" : r90HighEvt ? "R90_SWEEP_HIGH" : r90LowEvt ? "R90_SWEEP_LOW" : "BAR_CLOSE"
+
+// ---- Plots
+plot(iShowOrb15 and inNyRth and not inOrb15 ? orbHi : na, "ORB15 High", color = color.new(cLime, 15), linewidth = 2, style = plot.style_linebr)
+plot(iShowOrb15 and inNyRth and not inOrb15 ? orbLo : na, "ORB15 Low",  color = color.new(cLime, 15), linewidth = 2, style = plot.style_linebr)
+
+plot(iShowIb60 and inNyRth and not inIb60 ? ibHi : na, "IB60 High", color = color.new(cCyan, 20), linewidth = 2, style = plot.style_linebr)
+plot(iShowIb60 and inNyRth and not inIb60 ? ibLo : na, "IB60 Low",  color = color.new(cCyan, 20), linewidth = 2, style = plot.style_linebr)
+
+plot(iShowR89 and inR89Eval ? r89Hi  : na, "8-9AM High", color = color.new(cWarn, 35), linewidth = 1, style = plot.style_linebr)
+plot(iShowR89 and inR89Eval ? r89Lo  : na, "8-9AM Low",  color = color.new(cWarn, 35), linewidth = 1, style = plot.style_linebr)
+plot(iShowR89 and inR89Eval ? r89Mid : na, "8-9AM Mid",  color = color.new(cWarn, 10), linewidth = 2, style = plot.style_circles)
+
+plot(iShowR90 and inNyRth ? r90Hi  : na, "90m Pre-RTH High", color = color.new(cBuy, 40), linewidth = 1, style = plot.style_linebr)
+plot(iShowR90 and inNyRth ? r90Lo  : na, "90m Pre-RTH Low",  color = color.new(cBuy, 40), linewidth = 1, style = plot.style_linebr)
+plot(iShowR90 and inNyRth ? r90Mid : na, "90m Pre-RTH Mid",  color = color.new(cBuy, 10), linewidth = 2, style = plot.style_cross)
+
+plot(iShowPdhPdl ? dispPdh : na, "PDH", color = color.new(cSell, 30), linewidth = 1, style = plot.style_stepline)
+plot(iShowPdhPdl ? dispPdl : na, "PDL", color = color.new(cBuy, 30),  linewidth = 1, style = plot.style_stepline)
+plot(iShowPdc    ? dispPdc : na, "Yesterday Close (PDC)", color = color.new(cPurple, 15), linewidth = 2, style = plot.style_stepline)
+
+plot(iShowVwap ? vwapVal : na, "Session VWAP", color = color.new(cText, 15), linewidth = 2)
+plot(iShowVwap ? vwapUp2 : na, "VWAP +2σ",     color = color.new(cMuted, 55), linewidth = 1)
+plot(iShowVwap ? vwapDn2 : na, "VWAP -2σ",     color = color.new(cMuted, 55), linewidth = 1)
+
+// ---- Data Window Plots (Machine-Readable Export For Chart Inspection Agents)
+int orbCode = orbState == "BREAK_HIGH" ? 1 : orbState == "BREAK_LOW" ? -1 : orbState == "BOTH_SIDES" ? 2 : 0
+int ibCode  = ibState == "BREAK_HIGH"  ? 1 : ibState == "BREAK_LOW"  ? -1 : ibState == "BOTH_SIDES"  ? 2 : 0
+plot(orbCode, "ORB15 State (1 H, -1 L, 2 Both, 0 In)", display = display.data_window)
+plot(ibCode,  "IB60 State (1 H, -1 L, 2 Both, 0 In)",  display = display.data_window)
+plot(vwapZ,   "VWAP Z-Score",                          display = display.data_window)
+plot(relVol,  "Relative Volume (20)",                  display = display.data_window)
+plot(atr14,   "ATR (14)",                              display = display.data_window)
+plot(adr20,   "ADR (20D)",                             display = display.data_window)
+
+// ---- 5-Year CME Playbook Lookup (1,277 NY RTH / 1,281 ASIA CME Globex sessions, roll days excluded)
+getNyStats(string sym) =>
+    switch sym
+        "NQ" => array.from("82.6% (n=557)", "76.3% / 20.1%", "48.2% / 37.0%", "53.1%", "90.4% / 52.3%", "76.6% (65.8%)", "75.5% (63.2%)")
+        "GC" => array.from("78.5% (n=353)", "76.8% / 15.4%", "46.1% / 33.7%", "54.2%", "89.3% / 55.2%", "59.4% (54.3%)", "55.8% (51.2%)")
+        "CL" => array.from("83.6% (n=365)", "65.9% / 31.7%", "46.0% / 45.7%", "63.2%", "92.0% / 61.7%", "69.2% (60.0%)", "63.1% (56.9%)")
+        =>      array.from("84.3% (n=536)", "69.9% / 27.6%", "47.8% / 34.0%", "60.5%", "90.3% / 60.4%", "74.8% (64.2%)", "75.7% (63.7%)")
+
+getAsiaStats(string sym) =>
+    switch sym
+        "NQ" => array.from("63.0% (807/1281)", "37.5% (1.9x NY)", "52.5%", "92.0% (n=2456)", "61.3%")
+        "GC" => array.from("71.8% (916/1275)", "49.0% (3.2x NY)", "54.8%", "95.4% (n=2765)", "50.5%")
+        "CL" => array.from("67.5% (863/1279)", "50.3% (1.6x NY)", "55.4%", "95.4% (n=2533)", "49.2%")
+        =>      array.from("62.7% (803/1281)", "37.2% (1.3x NY)", "52.1%", "91.7% (n=2809)", "61.0%")
+
+// ---- AI Agent JSON Packet Builder (schema: tapepulse-hud/v1, strict JSON numbers)
+f_num(float x, string fmt) =>
+    na(x) ? "null" : str.tostring(x, fmt)
+
+f_bool(bool b) =>
+    b ? "true" : "false"
+
+f_str(string s) =>
+    string clean = na(s) ? "" : s
+    str.replace_all(str.replace_all(clean, "\\", "/"), '"', "")
+
+float  cRng        = high - low
+string cDir        = close > open ? "bull" : close < open ? "bear" : "flat"
+float  cBodyPct    = cRng > 0 ? math.abs(close - open) / cRng * 100.0 : 0.0
+float  cUpWickPct  = cRng > 0 ? (high - math.max(open, close)) / cRng * 100.0 : 0.0
+float  cDnWickPct  = cRng > 0 ? (math.min(open, close) - low) / cRng * 100.0 : 0.0
+float  cClosePos   = cRng > 0 ? (close - low) / cRng * 100.0 : 50.0
+float  cRangeAtr   = atr14 > 0 ? cRng / atr14 : na
+
+var array<string> candleRing = array.new<string>()
+if barstate.isconfirmed
+    string candleBody = '"o":' + f_num(open, format.mintick) + ',"h":' + f_num(high, format.mintick) + ',"l":' + f_num(low, format.mintick) + ',"c":' + f_num(close, format.mintick) + ',"v":' + f_num(volume, "0.####") + ',"dir":"' + cDir + '","body_pct":' + f_num(cBodyPct, "0.#") + ',"close_pos_pct":' + f_num(cClosePos, "0.#") + ',"range_atr":' + f_num(cRangeAtr, "0.##")
+    array.push(candleRing, candleBody)
+    if array.size(candleRing) > 10
+        array.shift(candleRing)
+
+string vwapTag   = na(vwapZ) ? "na" : (vwapZ >= 0 ? "+" : "") + str.tostring(vwapZ, "0.0") + "s"
+string stateCode = "TP|" + mkt + "|" + activeSess + "|" + f_str(timeframe.period) + "|ORB:" + orbState + "|IB:" + ibState + "|VWAP:" + vwapTag + "|R89:" + r89State
+
+f_buildPacket(array<string> ring) =>
+    string fp = format.mintick
+    string t  = str.format_time(nz(time_close, time), "yyyy-MM-dd'T'HH:mm:ss'Z'", "UTC")
+    string pk = '{"schema":"tapepulse-hud/v1"'
+    pk += ',"event":"' + eventStr + '"'
+    pk += ',"market":"' + mkt + '"'
+    pk += ',"symbol":"' + f_str(syminfo.prefix) + ':' + f_str(syminfo.ticker) + '"'
+    pk += ',"timeframe":"' + f_str(timeframe.period) + '"'
+    pk += ',"session":"' + activeSess + '"'
+    pk += ',"time":"' + t + '"'
+    pk += ',"state_code":"' + stateCode + '"'
+    // Current closed candle
+    pk += ',"candle":{"open":' + f_num(open, fp) + ',"high":' + f_num(high, fp) + ',"low":' + f_num(low, fp) + ',"close":' + f_num(close, fp)
+    pk += ',"volume":' + f_num(volume, "0.####") + ',"direction":"' + cDir + '"'
+    pk += ',"body_pct":' + f_num(cBodyPct, "0.#") + ',"upper_wick_pct":' + f_num(cUpWickPct, "0.#") + ',"lower_wick_pct":' + f_num(cDnWickPct, "0.#")
+    pk += ',"close_pos_pct":' + f_num(cClosePos, "0.#") + ',"range_atr":' + f_num(cRangeAtr, "0.##") + '}'
+    // Recent closed candles, oldest first
+    int sz      = array.size(ring)
+    int rcCount = math.min(iRecentBars, sz)
+    string rc   = "["
+    if rcCount > 0
+        int startIdx = sz - rcCount
+        for idx = startIdx to sz - 1
+            int barsAgo = sz - 1 - idx
+            rc += '{"bars_ago":' + str.tostring(barsAgo) + "," + array.get(ring, idx) + "}" + (barsAgo > 0 ? "," : "")
+    pk += ',"recent_candles":' + rc + "]"
+    // Volatility & participation
+    pk += ',"volatility":{"atr14":' + f_num(atr14, fp) + ',"adr20":' + f_num(adr20, fp) + ',"rel_vol":' + f_num(relVol, "0.##") + '}'
+    // CME session levels (computed from chart bars)
+    pk += ',"levels":{"orb15_high":' + f_num(orbHi, fp) + ',"orb15_low":' + f_num(orbLo, fp)
+    pk += ',"ib60_high":' + f_num(ibHi, fp) + ',"ib60_low":' + f_num(ibLo, fp)
+    pk += ',"r89_high":' + f_num(r89Hi, fp) + ',"r89_low":' + f_num(r89Lo, fp) + ',"r89_mid":' + f_num(r89Mid, fp)
+    pk += ',"r90_high":' + f_num(r90Hi, fp) + ',"r90_low":' + f_num(r90Lo, fp) + ',"r90_mid":' + f_num(r90Mid, fp)
+    pk += ',"pdh":' + f_num(dispPdh, fp) + ',"pdl":' + f_num(dispPdl, fp) + ',"pdc":' + f_num(dispPdc, fp)
+    pk += ',"vwap":' + f_num(vwapVal, fp) + ',"vwap_up2":' + f_num(vwapUp2, fp) + ',"vwap_dn2":' + f_num(vwapDn2, fp) + '}'
+    // Causal CME session structure state
+    pk += ',"session_state":{"gap_dir":"' + gapDir + '","gap_bucket":"' + gapBucket + '","gap_filled":' + f_bool(gapFilled)
+    pk += ',"orb15":"' + orbState + '","orb15_width_adr":' + f_num(orbWidthAdr, "0.##") + ',"orb15_width_bucket":"' + orbBucket + '"'
+    pk += ',"ib60":"' + ibState + '","ib60_width_adr":' + f_num(ibWidthAdr, "0.##") + ',"ib60_width_bucket":"' + ibBucket + '"'
+    pk += ',"r89":"' + r89State + '","r89_width_bucket":"' + r89Bucket + '","r89_mid_touched":' + f_bool(r89MidHit)
+    pk += ',"r90":"' + r90State + '","r90_width_bucket":"' + r90Bucket + '","r90_mid_touched":' + f_bool(r90MidHit)
+    pk += ',"vwap_stretch":"' + vwapStretch + '","vwap_z":' + f_num(vwapZ, "0.##") + '}'
+    // 5-year empirical CME playbook reference
+    array<string> nyRef   = getNyStats(mkt)
+    array<string> asiaRef = getAsiaStats(mkt)
+    pk += ',"playbook_5y":{"ny_small_gap_fill":"' + array.get(nyRef, 0) + '","ny_ib60_1side_2side":"' + array.get(nyRef, 1) + '"'
+    pk += ',"ny_orb15_1x_norm_wide":"' + array.get(nyRef, 2) + '","ny_orb15_both_sides":"' + array.get(nyRef, 3) + '"'
+    pk += ',"ny_vwap_2s_in_post_ib":"' + array.get(nyRef, 4) + '","ny_r89_mid_lt1x_mae":"' + array.get(nyRef, 5) + '"'
+    pk += ',"ny_r90_mid_lt1x_mae":"' + array.get(nyRef, 6) + '","asia_orb15_both_sides":"' + array.get(asiaRef, 0) + '"'
+    pk += ',"asia_ib60_both_sides":"' + array.get(asiaRef, 1) + '","asia_vwap_2s_in_ib":"' + array.get(asiaRef, 3) + '"}}'
+    pk
+
+bool isSessionEvent = eventStr != "BAR_CLOSE"
+bool shouldSend     = barstate.isconfirmed and (iAlertMode == "Every bar close" or (iAlertMode == "Session events only" and isSessionEvent))
+if shouldSend
+    string packet = f_buildPacket(candleRing)
+    alert(packet, alert.freq_once_per_bar_close)
+
+alertcondition(orbHighEvt or orbLowEvt, "TapePulse: ORB15 Break", "TapePulse HUD: ORB15 break on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(ibHighEvt or ibLowEvt, "TapePulse: IB60 Break", "TapePulse HUD: IB60 break on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(vwapHiEvt or vwapLoEvt, "TapePulse: VWAP 2-Sigma Stretch", "TapePulse HUD: VWAP 2-sigma stretch on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(r89HighEvt or r89LowEvt, "TapePulse: 8-9AM Range Sweep", "TapePulse HUD: 8-9AM pre-market range sweep on {{ticker}} ({{interval}}) at {{close}}")
+
+// ---- 5-Year CME Probability HUD Table
+tablePos = switch iHudPos
+    "Bottom Right" => position.bottom_right
+    "Top Left"     => position.top_left
+    "Bottom Left"  => position.bottom_left
+    =>                position.top_right
+
+var table hud = table.new(tablePos, 2, 16, bgcolor = cPanel, frame_color = cBorder, frame_width = 1, border_color = cBorder, border_width = 1)
+
+hudRow(int r, string lbl, string val, color valCol) =>
+    table.cell(hud, 0, r, lbl, text_color = cMuted, text_halign = text.align_left,  text_size = size.small, bgcolor = cPanel)
+    table.cell(hud, 1, r, val, text_color = valCol, text_halign = text.align_right, text_size = size.small, bgcolor = cPanel)
+
+f_px(float x) =>
+    na(x) ? "n/a" : str.tostring(x, format.mintick)
+
+f_pair(float hi, float lo) =>
+    (na(hi) or na(lo)) ? "n/a" : str.tostring(hi, format.mintick) + " / " + str.tostring(lo, format.mintick)
+
+f_rangeTxt(float hi, float lo, bool inSess, bool isForming, string waitTxt) =>
+    (na(hi) or na(lo)) ? waitTxt : f_pair(hi, lo) + (inSess ? (isForming ? " (Forming)" : "") : " (Prev)")
+
+if iShowHud and barstate.islast
+    table.clear(hud, 0, 0, 1, 15)
+    table.cell(hud, 0, 0, "TAPEPULSE · " + mkt, text_color = cLime, text_halign = text.align_left, text_size = size.small, bgcolor = cBg)
+    table.cell(hud, 1, 0, iSessionHud + " · 5Y CME", text_color = cText, text_halign = text.align_right, text_size = size.small, bgcolor = cBg)
+
+    if iSessionHud == "ASIA"
+        array<string> a = getAsiaStats(mkt)
+        hudRow(1, "ORB15 Both-Sides Trap", array.get(a, 0), cSell)
+        hudRow(2, "IB60 Both-Sides Trap",  array.get(a, 1), cSell)
+        hudRow(3, "ORB15 1.0x Extension",  array.get(a, 2), cText)
+        hudRow(4, "IB60 1-Side Break",     array.get(a, 4), cText)
+        hudRow(5, "VWAP 2σ MR (In IB)",    array.get(a, 3), cBuy)
+        hudRow(6, "Asia Session Window",   "00:00-07:00 UTC", cMuted)
+        hudRow(7, "Sessions Audited",      "1,281 CME ASIA (roll excl.)", cMuted)
+        if iShowState
+            hudRow(8, "Live State", activeSess + " · VWAP " + vwapTag, cCyan)
+    else
+        array<string> s = getNyStats(mkt)
+        hudRow(1, "Small Gap Fill (<0.25 ADR)", array.get(s, 0), cBuy)
+        hudRow(2, "IB60 1-Side / 2-Side Brk",   array.get(s, 1), cLime)
+        hudRow(3, "ORB15 1x Ext (Norm / Wide)", array.get(s, 2), cWarn)
+        hudRow(4, "ORB15 Both-Sides Sweep",     array.get(s, 3), cSell)
+        hudRow(5, "VWAP 2σ MR (In / Post IB)",  array.get(s, 4), cBuy)
+        hudRow(6, "8-9AM Mid (<1x MAE)",        array.get(s, 5), cLime)
+        hudRow(7, "90m Pre-RTH Mid (<1x MAE)",  array.get(s, 6), cLime)
+        if iShowState
+            string liveStr = "ORB " + orbState + " · IB " + ibState + " · " + vwapTag
+            color liveCol = (orbState == "BOTH_SIDES" or ibState == "BOTH_SIDES") ? cSell : (ibState == "BREAK_HIGH" or ibState == "BREAK_LOW") ? cWarn : cCyan
+            hudRow(8, "Live State", liveStr, liveCol)
+
+    if iShowLevelNums
+        string pdcTag = (inNyRth and gapDir != "NA" and gapBucket != "NA") ? (gapFilled ? " (Filled)" : " (" + gapDir + " " + gapBucket + ")") : ""
+        string pdcTxt = na(dispPdc) ? "n/a" : f_px(dispPdc) + pdcTag
+        hudRow(9,  "Yesterday Close (PDC)", pdcTxt, cPurple)
+        hudRow(10, "PDH / PDL",             f_pair(dispPdh, dispPdl), cText)
+        if iSessionHud == "ASIA"
+            hudRow(11, "ASIA ORB15 H / L",  f_rangeTxt(asiaOrbHi, asiaOrbLo, inAsia, inAsiaOrb15, "Waiting 00:00 UTC"), cLime)
+            hudRow(12, "ASIA IB60 H / L",   f_rangeTxt(asiaIbHi, asiaIbLo, inAsia, inAsiaIb60, "Waiting 00:00 UTC"), cCyan)
+            hudRow(13, "ASIA VWAP",         na(asiaVwapVal) ? "n/a" : f_px(asiaVwapVal) + (inAsia ? "" : " (Prev)"), cWarn)
+        else
+            string r89MidTxt = na(r89Mid) ? "Waiting 08:00 ET" : f_px(r89Mid) + (inR89 ? " (Forming)" : inR89Eval ? "" : " (Prev)")
+            hudRow(11, "ORB15 H / L",       f_rangeTxt(orbHi, orbLo, inNyRth, inOrb15, "Waiting 09:30 ET"), cLime)
+            hudRow(12, "IB60 H / L",        f_rangeTxt(ibHi, ibLo, inNyRth, inIb60, "Waiting 09:30 ET"), cCyan)
+            hudRow(13, "8-9AM Mid / VWAP",  r89MidTxt + " / " + f_px(vwapVal), cWarn)
+
+    string metaFooter = iSessionHud == "ASIA" ? "Derived 5Y CME reference · Chart bars only" : "1,277 NY RTH sessions · Jan 2022–Dec 2026"
+    table.cell(hud, 0, 14, metaFooter, text_color = cMuted, text_size = size.tiny, bgcolor = cBg)
+    table.merge_cells(hud, 0, 14, 1, 14)
+
+    table.cell(hud, 0, 15, "Educational only · Not financial advice", text_color = cMuted, text_size = size.tiny, bgcolor = cBg)
+    table.merge_cells(hud, 0, 15, 1, 15)

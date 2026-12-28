@@ -1,0 +1,83 @@
+//@version=6
+indicator("Earnings Week Planner", shorttitle = "Earnings Week", overlay = true, dynamic_requests = true)
+
+// A compact, user-editable watchlist. Each symbol uses one tuple request, so the
+// default list stays comfortably below Pine's request limit.
+string groupWatchlist = "Watchlist"
+string symbol01 = input.symbol("NASDAQ:AAPL", "01", group = groupWatchlist, inline = "r1")
+string symbol02 = input.symbol("NASDAQ:MSFT", "02", group = groupWatchlist, inline = "r1")
+string symbol03 = input.symbol("NASDAQ:NVDA", "03", group = groupWatchlist, inline = "r2")
+string symbol04 = input.symbol("NASDAQ:AMZN", "04", group = groupWatchlist, inline = "r2")
+string symbol05 = input.symbol("NASDAQ:META", "05", group = groupWatchlist, inline = "r3")
+string symbol06 = input.symbol("NASDAQ:GOOGL", "06", group = groupWatchlist, inline = "r3")
+string symbol07 = input.symbol("NASDAQ:TSLA", "07", group = groupWatchlist, inline = "r4")
+string symbol08 = input.symbol("NYSE:JPM", "08", group = groupWatchlist, inline = "r4")
+string symbol09 = input.symbol("NYSE:WMT", "09", group = groupWatchlist, inline = "r5")
+string symbol10 = input.symbol("NYSE:DIS", "10", group = groupWatchlist, inline = "r5")
+
+int windowDays = input.int(7, "Upcoming window (calendar days)", minval = 1, maxval = 14)
+string displayTimezone = input.string("America/New_York", "Display timezone")
+
+tickerOnly(string symbol) =>
+    array<string> parts = str.split(symbol, ":")
+    array.size(parts) > 1 ? array.get(parts, array.size(parts) - 1) : symbol
+
+compactNumber(float value) =>
+    na(value) ? "n/a" :
+     math.abs(value) >= 1e12 ? str.tostring(value / 1e12, "#.##") + "T" :
+     math.abs(value) >= 1e9  ? str.tostring(value / 1e9, "#.##") + "B" :
+     math.abs(value) >= 1e6  ? str.tostring(value / 1e6, "#.##") + "M" :
+     str.tostring(value, "#.##")
+
+var array<string> symbols = array.from(
+     symbol01, symbol02, symbol03, symbol04, symbol05,
+     symbol06, symbol07, symbol08, symbol09, symbol10)
+
+var table dashboard = table.new(
+     position.top_right, 5, 11,
+     bgcolor = color.new(color.black, 8),
+     frame_color = color.new(color.gray, 45),
+     frame_width = 1,
+     border_color = color.new(color.gray, 75))
+
+if barstate.islast
+    table.clear(dashboard, 0, 0, 4, 10)
+    color headerColor = color.rgb(35, 42, 55)
+    table.cell(dashboard, 0, 0, "Symbol", text_color = color.white, bgcolor = headerColor)
+    table.cell(dashboard, 1, 0, "Next report", text_color = color.white, bgcolor = headerColor)
+    table.cell(dashboard, 2, 0, "Window", text_color = color.white, bgcolor = headerColor)
+    table.cell(dashboard, 3, 0, "EPS est.", text_color = color.white, bgcolor = headerColor)
+    table.cell(dashboard, 4, 0, "Revenue est.", text_color = color.white, bgcolor = headerColor)
+
+    for i = 0 to array.size(symbols) - 1
+        string symbol = array.get(symbols, i)
+        [nextReport, futureEps, futureRevenue] = request.security(
+             symbol, "D",
+             [earnings.future_time, earnings.future_eps, earnings.future_revenue],
+             ignore_invalid_symbol = true)
+
+        bool hasDate = not na(nextReport)
+        bool inWindow = hasDate and nextReport >= timenow and nextReport < timenow + windowDays * 86400000
+        int daysAway = hasDate ? int(math.floor((nextReport - timenow) / 86400000.0)) : na
+        string dateText = hasDate ? str.format_time(nextReport, "EEE MMM d, h:mm a", displayTimezone) : "Not scheduled"
+        string windowText = not hasDate ? "n/a" :
+             inWindow ? (daysAway <= 0 ? "Today" : "In " + str.tostring(daysAway) + "d") :
+             nextReport < timenow ? "Needs refresh" : "Later"
+
+        color rowColor = inWindow ? color.new(color.orange, 72) : color.new(color.black, 8)
+        color statusColor = inWindow ? color.orange : color.silver
+        int row = i + 1
+        table.cell(dashboard, 0, row, tickerOnly(symbol), text_color = color.white, bgcolor = rowColor)
+        table.cell(dashboard, 1, row, dateText, text_color = color.white, bgcolor = rowColor)
+        table.cell(dashboard, 2, row, windowText, text_color = statusColor, bgcolor = rowColor)
+        table.cell(dashboard, 3, row, compactNumber(futureEps), text_color = color.white, bgcolor = rowColor)
+        table.cell(dashboard, 4, row, compactNumber(futureRevenue), text_color = color.white, bgcolor = rowColor)
+
+bool chartSymbolInWindow = not na(earnings.future_time) and
+     earnings.future_time >= timenow and
+     earnings.future_time < timenow + windowDays * 86400000
+
+alertcondition(
+     chartSymbolInWindow,
+     "Chart symbol earnings inside window",
+     "The chart symbol has an expected earnings report inside the configured calendar-day window.")

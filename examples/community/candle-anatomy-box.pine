@@ -1,0 +1,91 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Candle Anatomy Box", shorttitle="CAB", overlay=true, max_bars_back=500, max_boxes_count=500)
+
+tf        = input.timeframe("D", "Timeframe")
+geriGit   = input.int(10, "Box History", minval=1, maxval=50)
+bordColor = input.color(color.new(color.gray, 20), "Border Color")
+
+cGovdeYuk  = color.new(color.green, 60)
+cGovdeDus  = color.new(color.red,   60)
+cGovdeEsit = color.new(color.gray,  60)
+cGolge     = color.new(color.gray,  60)
+
+dHigh  = request.security(syminfo.tickerid, tf, high[0],  lookahead=barmerge.lookahead_on)
+dLow   = request.security(syminfo.tickerid, tf, low[0],   lookahead=barmerge.lookahead_on)
+dOpen  = request.security(syminfo.tickerid, tf, open[0],  lookahead=barmerge.lookahead_on)
+dClose = request.security(syminfo.tickerid, tf, close[0], lookahead=barmerge.lookahead_on)
+dTime  = request.security(syminfo.tickerid, tf, time,     lookahead=barmerge.lookahead_on)
+
+isNewDay = ta.change(dTime) != 0
+
+f_mum(h, l, o, c) =>
+    govdeUst    = c >= o ? c : o
+    govdeAlt    = c >= o ? o : c
+    ustGolgeUst = h
+    ustGolgeAlt = govdeUst
+    altGolgeUst = govdeAlt
+    altGolgeAlt = l
+    durum       = c > o ? 1 : c < o ? -1 : 0
+    [govdeUst, govdeAlt, ustGolgeUst, ustGolgeAlt, altGolgeUst, altGolgeAlt, durum]
+
+f_govdeRenk(durum) =>
+    durum == 1 ? cGovdeYuk : durum == -1 ? cGovdeDus : cGovdeEsit
+
+var box[] bGovde    = array.new_box()
+var box[] bUstGolge = array.new_box()
+var box[] bAltGolge = array.new_box()
+
+f_temizle(arr, maks) =>
+    while array.size(arr) > maks
+        box.delete(array.shift(arr))
+
+f_kapat(arr, idx) =>
+    if array.size(arr) >= 2
+        box.set_right(array.get(arr, array.size(arr) - 2), idx)
+
+f_guncelle(arr, ust, alt, idx) =>
+    if array.size(arr) > 0
+        b = array.get(arr, array.size(arr) - 1)
+        box.set_top(b, ust)
+        box.set_bottom(b, alt)
+        box.set_right(b, idx + 1)
+
+if isNewDay
+    sol = bar_index
+    bH  = dHigh
+    bL  = dLow
+    bO  = dOpen
+    bC  = dClose
+
+    if not na(bH) and not na(bL) and not na(bO) and not na(bC) and bH > bL
+        [govdeUst, govdeAlt, ustGolgeUst, ustGolgeAlt, altGolgeUst, altGolgeAlt, durum] = f_mum(bH, bL, bO, bC)
+
+        array.push(bGovde,    box.new(sol, govdeUst,    sol+1, govdeAlt,    border_color=bordColor, border_width=1, bgcolor=f_govdeRenk(durum)))
+        array.push(bUstGolge, box.new(sol, ustGolgeUst, sol+1, ustGolgeAlt, border_color=bordColor, border_width=1, bgcolor=cGolge))
+        array.push(bAltGolge, box.new(sol, altGolgeUst, sol+1, altGolgeAlt, border_color=bordColor, border_width=1, bgcolor=cGolge))
+
+        f_kapat(bGovde,    bar_index)
+        f_kapat(bUstGolge, bar_index)
+        f_kapat(bAltGolge, bar_index)
+
+        f_temizle(bGovde,    geriGit)
+        f_temizle(bUstGolge, geriGit)
+        f_temizle(bAltGolge, geriGit)
+
+if array.size(bGovde) > 0
+    aH = dHigh
+    aL = dLow
+    aO = dOpen
+    aC = dClose
+
+    if not na(aH) and not na(aL) and not na(aO) and not na(aC) and aH > aL
+        [govdeUst, govdeAlt, ustGolgeUst, ustGolgeAlt, altGolgeUst, altGolgeAlt, durum] = f_mum(aH, aL, aO, aC)
+
+        box.set_bgcolor(array.get(bGovde, array.size(bGovde) - 1), f_govdeRenk(durum))
+
+        f_guncelle(bGovde,    govdeUst,    govdeAlt,    bar_index)
+        f_guncelle(bUstGolge, ustGolgeUst, ustGolgeAlt, bar_index)
+        f_guncelle(bAltGolge, altGolgeUst, altGolgeAlt, bar_index)

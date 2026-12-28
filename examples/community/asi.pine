@@ -1,0 +1,21 @@
+//@id asi
+//@name.en Accumulative Swing Index
+//@name.zh 累积摆动指数
+//@short ASI
+//@category trend
+//@aliases ASI SI swing index accumulative Wilder 累积摆动 振动升降 威尔德
+//@desc.en Wilder's sum of a figure that weighs the open, high, low and close of each bar against those of the bar before; its breakouts confirm those of the price.
+//@desc.zh 威尔德把每根 K 线的开高低收与前一根比较后得出的数值累加；它的突破用来确认价格的突破。
+//@formula ASI = sum of 50*(C - C1 + (C - O)/2 + (C1 - O1)/4)/R * K/T; K = max(|H - C1|, |L - C1|), R by the largest of |H - C1|, |L - C1|, H - L, T = limit move
+//@source J. W. Wilder, New Concepts in Technical Trading Systems (1978)
+//@version=6
+indicator("Accumulative Swing Index", "ASI", format = format.price, precision = 2)
+limit = input.float(10.0, "Limit move", minval = 0.0001, maxval = 1000000, step = 0.1, tooltip = "The largest move a day allows on futures with a limit. Elsewhere it only sets the scale.")
+c1 = close[1]
+up = math.abs(high - c1)
+down = math.abs(low - c1)
+before = math.abs(c1 - open[1]) / 4
+r = up >= down and up >= high - low ? up - down / 2 + before : down >= up and down >= high - low ? down - up / 2 + before : high - low + before
+swing = na(c1) or r == 0 ? 0 : 50 * (close - c1 + (close - open) / 2 + (c1 - open[1]) / 4) / r * math.max(up, down) / limit
+plot(ta.cum(swing), "ASI", color = #2962ff, linewidth = 2)
+plot(swing, "Swing index", color = #787b86, display = display.data_window)

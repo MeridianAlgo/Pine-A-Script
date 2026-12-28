@@ -1,0 +1,19 @@
+//@id aroon_osc
+//@name.en Aroon Oscillator
+//@name.zh 阿隆振荡指标
+//@short Aroon Osc
+//@category trend
+//@aliases Aroon oscillator Chande 阿隆 振荡
+//@desc.en Aroon up minus Aroon down: above zero highs are more recent than lows.
+//@desc.zh 阿隆上线减下线，大于零表示新高比新低更近。
+//@formula oscillator = Aroon up - Aroon down
+//@source T. S. Chande, "A Time Price Oscillator", Stocks & Commodities, Sep 1995
+//@version=6
+indicator("Aroon Oscillator", "Aroon Osc", format = format.price, precision = 2)
+len = input.int(14, "Length", minval = 1, maxval = 1000, step = 1)
+osc = 100 * (ta.highestbars(high, len + 1) - ta.lowestbars(low, len + 1)) / len
+hline(90, "Upper level", color = color.new(#787b86, 40), linestyle = hline.style_dotted)
+zero = plot(0, "Zero", color = #787b86)
+hline(-90, "Lower level", color = color.new(#787b86, 40), linestyle = hline.style_dotted)
+p = plot(osc, "Oscillator", color = osc >= 0 ? #26a69a : #ef5350, linewidth = 2)
+fill(p, zero, color = osc >= 0 ? color.new(#26a69a, 80) : color.new(#ef5350, 80), title = "Oscillator fill")

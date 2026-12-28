@@ -1,0 +1,146 @@
+//@version=6
+indicator("Premarket Gap Scanner", shorttitle = "Premarket Gaps", overlay = true, dynamic_requests = true)
+
+// Designed for US equities with extended-hours data. The table keeps the latest
+// premarket trade and cumulative premarket volume after the regular session opens,
+// so the opening gap context remains visible throughout the day.
+string groupWatchlist = "Watchlist"
+string symbol01 = input.symbol("NASDAQ:AAPL", "01", group = groupWatchlist, inline = "r1")
+string symbol02 = input.symbol("NASDAQ:MSFT", "02", group = groupWatchlist, inline = "r1")
+string symbol03 = input.symbol("NASDAQ:NVDA", "03", group = groupWatchlist, inline = "r2")
+string symbol04 = input.symbol("NASDAQ:AMZN", "04", group = groupWatchlist, inline = "r2")
+string symbol05 = input.symbol("NASDAQ:META", "05", group = groupWatchlist, inline = "r3")
+string symbol06 = input.symbol("NASDAQ:GOOGL", "06", group = groupWatchlist, inline = "r3")
+string symbol07 = input.symbol("NASDAQ:TSLA", "07", group = groupWatchlist, inline = "r4")
+string symbol08 = input.symbol("NASDAQ:AMD", "08", group = groupWatchlist, inline = "r4")
+string symbol09 = input.symbol("NYSE:PLTR", "09", group = groupWatchlist, inline = "r5")
+string symbol10 = input.symbol("NYSE:UBER", "10", group = groupWatchlist, inline = "r5")
+string symbol11 = input.symbol("NYSE:JPM", "11", group = groupWatchlist, inline = "r6")
+string symbol12 = input.symbol("NYSE:WMT", "12", group = groupWatchlist, inline = "r6")
+
+float minimumGap = input.float(2.0, "Highlight absolute gap at or above (%)", minval = 0.0, step = 0.25)
+string scanTimeframe = input.timeframe("5", "Extended-session scan timeframe")
+
+tickerOnly(string symbol) =>
+    array<string> parts = str.split(symbol, ":")
+    array.size(parts) > 1 ? array.get(parts, array.size(parts) - 1) : symbol
+
+compactVolume(float value) =>
+    na(value) ? "n/a" :
+     value >= 1e9 ? str.tostring(value / 1e9, "#.##") + "B" :
+     value >= 1e6 ? str.tostring(value / 1e6, "#.##") + "M" :
+     value >= 1e3 ? str.tostring(value / 1e3, "#.##") + "K" :
+     str.tostring(value, "#")
+
+premarketSnapshot() =>
+    var float lastPremarket = na
+    var float cumulativeVolume = 0.0
+    bool startsPremarket = session.ispremarket and not session.ispremarket[1]
+    if startsPremarket
+        lastPremarket := close
+        cumulativeVolume := volume
+    else if session.ispremarket
+        lastPremarket := close
+        cumulativeVolume += volume
+    [lastPremarket, cumulativeVolume, session.ispremarket]
+
+var array<string> symbols = array.from(
+     symbol01, symbol02, symbol03, symbol04, symbol05, symbol06,
+     symbol07, symbol08, symbol09, symbol10, symbol11, symbol12)
+
+var array<string> resultSymbols = array.new<string>()
+var array<float> resultPrices = array.new<float>()
+var array<float> resultGaps = array.new<float>()
+var array<float> resultVolumes = array.new<float>()
+var array<bool> resultLive = array.new<bool>()
+
+array.clear(resultSymbols)
+array.clear(resultPrices)
+array.clear(resultGaps)
+array.clear(resultVolumes)
+array.clear(resultLive)
+
+for i = 0 to array.size(symbols) - 1
+    string symbol = array.get(symbols, i)
+    string extendedSymbol = ticker.modify(symbol, session.extended)
+    [premarketPrice, premarketVolume, isLivePremarket] = request.security(
+         extendedSymbol, scanTimeframe, premarketSnapshot(),
+         ignore_invalid_symbol = true)
+    float priorRegularClose = request.security(
+         symbol, "D", close[1],
+         ignore_invalid_symbol = true)
+    float gapPercent = not na(premarketPrice) and not na(priorRegularClose) and priorRegularClose != 0 ?
+         100.0 * (premarketPrice - priorRegularClose) / priorRegularClose : na
+
+    array.push(resultSymbols, symbol)
+    array.push(resultPrices, premarketPrice)
+    array.push(resultGaps, gapPercent)
+    array.push(resultVolumes, premarketVolume)
+    array.push(resultLive, isLivePremarket)
+
+// Sort all aligned arrays by absolute gap, largest first.
+for i = 0 to array.size(resultGaps) - 2
+    int best = i
+    for j = i + 1 to array.size(resultGaps) - 1
+        float candidate = array.get(resultGaps, j)
+        float currentBest = array.get(resultGaps, best)
+        if not na(candidate) and (na(currentBest) or math.abs(candidate) > math.abs(currentBest))
+            best := j
+    if best != i
+        string symbolAtI = array.get(resultSymbols, i)
+        float priceAtI = array.get(resultPrices, i)
+        float gapAtI = array.get(resultGaps, i)
+        float volumeAtI = array.get(resultVolumes, i)
+        bool liveAtI = array.get(resultLive, i)
+        array.set(resultSymbols, i, array.get(resultSymbols, best))
+        array.set(resultPrices, i, array.get(resultPrices, best))
+        array.set(resultGaps, i, array.get(resultGaps, best))
+        array.set(resultVolumes, i, array.get(resultVolumes, best))
+        array.set(resultLive, i, array.get(resultLive, best))
+        array.set(resultSymbols, best, symbolAtI)
+        array.set(resultPrices, best, priceAtI)
+        array.set(resultGaps, best, gapAtI)
+        array.set(resultVolumes, best, volumeAtI)
+        array.set(resultLive, best, liveAtI)
+
+var table scanner = table.new(
+     position.top_right, 5, 13,
+     bgcolor = color.new(color.black, 8),
+     frame_color = color.new(color.gray, 45),
+     frame_width = 1,
+     border_color = color.new(color.gray, 75))
+
+if barstate.islast
+    table.clear(scanner, 0, 0, 4, 12)
+    color headerColor = color.rgb(35, 42, 55)
+    table.cell(scanner, 0, 0, "Symbol", text_color = color.white, bgcolor = headerColor)
+    table.cell(scanner, 1, 0, "PM price", text_color = color.white, bgcolor = headerColor)
+    table.cell(scanner, 2, 0, "Gap %", text_color = color.white, bgcolor = headerColor)
+    table.cell(scanner, 3, 0, "PM volume", text_color = color.white, bgcolor = headerColor)
+    table.cell(scanner, 4, 0, "State", text_color = color.white, bgcolor = headerColor)
+
+    for i = 0 to array.size(resultSymbols) - 1
+        string symbol = array.get(resultSymbols, i)
+        float premarketPrice = array.get(resultPrices, i)
+        float gapPercent = array.get(resultGaps, i)
+        float premarketVolume = array.get(resultVolumes, i)
+        bool isLivePremarket = array.get(resultLive, i)
+        bool highlighted = not na(gapPercent) and math.abs(gapPercent) >= minimumGap
+        color directionColor = na(gapPercent) ? color.silver : gapPercent >= 0 ? color.lime : color.red
+        color rowColor = highlighted ? color.new(directionColor, 82) : color.new(color.black, 8)
+        int row = i + 1
+
+        table.cell(scanner, 0, row, tickerOnly(symbol), text_color = color.white, bgcolor = rowColor)
+        table.cell(scanner, 1, row, na(premarketPrice) ? "n/a" : str.tostring(premarketPrice, "#.####"), text_color = color.white, bgcolor = rowColor)
+        table.cell(scanner, 2, row, na(gapPercent) ? "n/a" : str.tostring(gapPercent, "+#.##;-#.##") + "%", text_color = directionColor, bgcolor = rowColor)
+        table.cell(scanner, 3, row, compactVolume(premarketVolume), text_color = color.white, bgcolor = rowColor)
+        table.cell(scanner, 4, row, na(premarketPrice) ? "No PM data" : isLivePremarket ? "Live PM" : "Last PM", text_color = isLivePremarket ? color.orange : color.silver, bgcolor = rowColor)
+
+float chartPreviousClose = request.security(syminfo.tickerid, "D", close[1])
+float chartGap = not na(chartPreviousClose) and chartPreviousClose != 0 ?
+     100.0 * (open - chartPreviousClose) / chartPreviousClose : na
+
+alertcondition(
+     session.ispremarket and not na(chartGap) and math.abs(chartGap) >= minimumGap,
+     "Chart symbol premarket gap",
+     "The chart symbol's premarket gap is at or above the configured absolute threshold.")

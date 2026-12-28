@@ -1,0 +1,17 @@
+//@id aroon
+//@name.en Aroon
+//@name.zh 阿隆指标
+//@short Aroon
+//@category trend
+//@aliases Aroon up down Chande 阿隆 趋势
+//@desc.en How recently the last N bars made their high and their low, on a scale from 0 to 100.
+//@desc.zh 最近 N 根内新高、新低距今多久，换算成 0–100。
+//@formula up = 100*(N - bars since the highest high of N+1 bars)/N; down the same with the lowest low
+//@source T. S. Chande, "A Time Price Oscillator", Stocks & Commodities, Sep 1995
+//@version=6
+indicator("Aroon", "Aroon", format = format.price, precision = 2)
+len = input.int(14, "Length", minval = 1, maxval = 1000, step = 1)
+up = 100 * (ta.highestbars(high, len + 1) + len) / len
+down = 100 * (ta.lowestbars(low, len + 1) + len) / len
+plot(up, "Aroon up", color = #fb8c00, linewidth = 2)
+plot(down, "Aroon down", color = #2962ff, linewidth = 2)

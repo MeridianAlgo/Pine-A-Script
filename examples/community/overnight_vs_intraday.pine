@@ -1,0 +1,42 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © ashutoshabhinavbachra0009
+
+//@version=6
+indicator("Overnight vs Intraday Return Split", shorttitle = "Gap vs Day", overlay = false, format = format.percent, precision = 2)
+
+// Splits each bar's return into two parts and compounds them separately:
+//   overnight (gap) = open  / previous close
+//   intraday        = close / open
+// Use it on a daily chart to see whether a market earns its return while
+// it is closed (gaps) or during the trading session.
+
+startT  = input.time(timestamp("01 Jan 2015 00:00 +0000"), "Start")
+showTot = input.bool(true, "Show total (buy & hold)")
+
+inWin = time >= startT
+
+var float logGap = 0.0
+var float logDay = 0.0
+
+if inWin and not na(close[1]) and close[1] > 0 and open > 0
+    logGap += math.log(open / close[1])
+    logDay += math.log(close / open)
+
+gapRet = (math.exp(logGap) - 1) * 100
+dayRet = (math.exp(logDay) - 1) * 100
+totRet = (math.exp(logGap + logDay) - 1) * 100
+
+plot(inWin ? gapRet : na, "Overnight (gap) %", color = color.new(color.blue, 0),   linewidth = 2)
+plot(inWin ? dayRet : na, "Intraday %",        color = color.new(color.orange, 0), linewidth = 2)
+plot(inWin and showTot ? totRet : na, "Total (buy & hold) %", color = color.new(color.gray, 40), linewidth = 1)
+hline(0, "Zero", color = color.new(color.gray, 60), linestyle = hline.style_dotted)
+
+var table t = table.new(position.top_left, 2, 3, border_width = 1)
+if barstate.islast
+    bg = color.new(color.black, 30)
+    table.cell(t, 0, 0, "Overnight", text_color = color.blue,   bgcolor = bg)
+    table.cell(t, 1, 0, str.tostring(gapRet, "#.#") + "%", text_color = color.white, bgcolor = bg)
+    table.cell(t, 0, 1, "Intraday",  text_color = color.orange, bgcolor = bg)
+    table.cell(t, 1, 1, str.tostring(dayRet, "#.#") + "%", text_color = color.white, bgcolor = bg)
+    table.cell(t, 0, 2, "Total",     text_color = color.gray,   bgcolor = bg)
+    table.cell(t, 1, 2, str.tostring(totRet, "#.#") + "%", text_color = color.white, bgcolor = bg)

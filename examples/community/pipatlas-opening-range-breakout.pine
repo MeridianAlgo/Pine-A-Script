@@ -1,0 +1,73 @@
+//@version=5
+//  PipAtlas Opening Range Breakout — https://pipatlas.com/tools
+//  Boxes the opening range of a session, carries its high and low forward through the trading
+//  window, and marks the first bar that CLOSES outside it. Targets at one range-width beyond are
+//  optional. A break is a price event, not a prediction. Education only. MIT licensed.
+indicator("PipAtlas Opening Range Breakout", shorttitle = "PipAtlas ORB", overlay = true, max_boxes_count = 60, max_lines_count = 300, max_labels_count = 100)
+
+rangeSess  = input.session("0800-0830", "Opening range (exchange time)")
+windowSess = input.session("0800-1700", "Trading window: levels shown and breaks counted (exchange time)")
+showTgt    = input.bool(true, "Show targets one range-width beyond")
+tgtMult    = input.float(1.0, "Target distance (range widths)", minval = 0.1, step = 0.1)
+boxCol     = input.color(color.new(color.blue, 80), "Range box")
+upCol      = input.color(color.new(color.green, 0), "Upside break")
+dnCol      = input.color(color.new(color.red, 0), "Downside break")
+
+inRange  = not na(time(timeframe.period, rangeSess))
+inWindow = not na(time(timeframe.period, windowSess))
+
+var float orHi = na
+var float orLo = na
+var box   orBox = na
+var bool  ready = false      // range finished for today
+var bool  broke = false      // first break already marked today
+var line  lHi = na
+var line  lLo = na
+var line  lTu = na
+var line  lTd = na
+
+// a new opening range starts
+if inRange and not inRange[1]
+    orHi := high
+    orLo := low
+    ready := false
+    broke := false
+    orBox := box.new(bar_index, high, bar_index, low, border_color = boxCol, bgcolor = boxCol)
+else if inRange
+    orHi := math.max(orHi, high)
+    orLo := math.min(orLo, low)
+    box.set_top(orBox, orHi)
+    box.set_bottom(orBox, orLo)
+    box.set_right(orBox, bar_index)
+
+// the range has just closed: start the level lines
+if not inRange and inRange[1] and not na(orHi)
+    ready := true
+    lHi := line.new(bar_index, orHi, bar_index, orHi, color = color.new(boxCol, 0))
+    lLo := line.new(bar_index, orLo, bar_index, orLo, color = color.new(boxCol, 0))
+    if showTgt
+        w = (orHi - orLo) * tgtMult
+        lTu := line.new(bar_index, orHi + w, bar_index, orHi + w, color = upCol, style = line.style_dotted)
+        lTd := line.new(bar_index, orLo - w, bar_index, orLo - w, color = dnCol, style = line.style_dotted)
+
+active = ready and inWindow and not inRange
+
+// keep the day's lines growing while the window is open
+if active
+    line.set_x2(lHi, bar_index)
+    line.set_x2(lLo, bar_index)
+    if showTgt
+        line.set_x2(lTu, bar_index)
+        line.set_x2(lTd, bar_index)
+
+// first close outside the range, judged on the confirmed bar so it never repaints
+breakUp = active and not broke and barstate.isconfirmed and close > orHi
+breakDn = active and not broke and barstate.isconfirmed and close < orLo
+if breakUp or breakDn
+    broke := true
+
+plotshape(breakUp, title = "Upside break", style = shape.triangleup, location = location.belowbar, color = upCol, size = size.small)
+plotshape(breakDn, title = "Downside break", style = shape.triangledown, location = location.abovebar, color = dnCol, size = size.small)
+
+alertcondition(breakUp, title = "ORB upside break", message = "{{ticker}} closed above the opening range ({{interval}}) - an observation, not a signal")
+alertcondition(breakDn, title = "ORB downside break", message = "{{ticker}} closed below the opening range ({{interval}}) - an observation, not a signal")

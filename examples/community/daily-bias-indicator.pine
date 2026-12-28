@@ -1,0 +1,94 @@
+//@version=6
+indicator("Daily Bias Indicator", overlay=true, max_lines_count=500, max_labels_count=500)
+
+// === INPUTS ===
+showPDHL     = input.bool(true, "Show Previous Day High/Low")
+showOR       = input.bool(true, "Show Opening Range")
+orMinutes    = input.int(30, "Opening Range Minutes", minval=5, maxval=120)
+tz           = input.string("Europe/Berlin", "Timezone")
+pdHighColor  = input.color(color.new(color.green, 40), "PD High Color")
+pdLowColor   = input.color(color.new(color.red, 40), "PD Low Color")
+orColor      = input.color(color.new(color.aqua, 60), "OR Color")
+bullColor    = input.color(color.new(color.green, 85), "Bullish Bias BG")
+bearColor    = input.color(color.new(color.red, 85), "Bearish Bias BG")
+
+// === PREVIOUS DAY DATA ===
+pdHigh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdLow  = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+pdClose = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+pdMid  = (pdHigh + pdLow) / 2
+
+// === OPENING RANGE ===
+isNewDay = ta.change(time("D")) != 0
+var float orHigh = na
+var float orLow = na
+var bool orComplete = false
+var int dayBarCount = 0
+
+if isNewDay
+    orHigh := high
+    orLow := low
+    orComplete := false
+    dayBarCount := 1
+else
+    dayBarCount += 1
+
+// Calculate bars in OR period
+barsInOR = math.ceil(orMinutes / timeframe.multiplier)
+
+if not orComplete and dayBarCount <= barsInOR
+    orHigh := math.max(nz(orHigh, high), high)
+    orLow := math.min(nz(orLow, low), low)
+
+if dayBarCount > barsInOR and not orComplete
+    orComplete := true
+
+// === BIAS CALCULATION ===
+abovePDH  = close > pdHigh
+belowPDL  = close < pdLow
+abovePDM  = close > pdMid
+aboveOR_H = orComplete and close > orHigh
+belowOR_L = orComplete and close < orLow
+
+// Bias scoring: +1 bullish, -1 bearish per condition
+biasScore = 0
+biasScore += abovePDH ? 1 : (belowPDL ? -1 : 0)
+biasScore += abovePDM ? 1 : -1
+biasScore += aboveOR_H ? 1 : (belowOR_L ? -1 : 0)
+
+biasText = biasScore >= 2 ? "BULLISH" : biasScore <= -2 ? "BEARISH" : "NEUTRAL"
+biasClr  = biasScore >= 2 ? color.green : biasScore <= -2 ? color.red : color.gray
+
+// === PLOTS ===
+plot(showPDHL ? pdHigh : na, "PD High", pdHighColor, 1, plot.style_stepline)
+plot(showPDHL ? pdLow : na, "PD Low", pdLowColor, 1, plot.style_stepline)
+plot(showPDHL ? pdMid : na, "PD Mid", color.new(color.gray, 50), 1, plot.style_stepline)
+plot(showOR and orComplete ? orHigh : na, "OR High", orColor, 1, plot.style_stepline)
+plot(showOR and orComplete ? orLow : na, "OR Low", orColor, 1, plot.style_stepline)
+
+// Background tint
+bgcolor(biasScore >= 2 ? bullColor : biasScore <= -2 ? bearColor : na)
+
+// === INFO TABLE ===
+var table t = table.new(position.top_right, 2, 7, border_width=1)
+if barstate.islast
+    table.cell(t, 0, 0, "Daily Bias", text_color=color.yellow, bgcolor=color.new(color.black, 70), text_size=size.small)
+    table.cell(t, 1, 0, biasText, text_color=biasClr, bgcolor=color.new(color.black, 70), text_size=size.small)
+
+    table.cell(t, 0, 1, "PD High:", text_color=color.white, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+    table.cell(t, 1, 1, str.tostring(pdHigh, format.mintick), text_color=pdHighColor, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+
+    table.cell(t, 0, 2, "PD Low:", text_color=color.white, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+    table.cell(t, 1, 2, str.tostring(pdLow, format.mintick), text_color=pdLowColor, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+
+    table.cell(t, 0, 3, "PD Mid:", text_color=color.white, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+    table.cell(t, 1, 3, str.tostring(pdMid, format.mintick), text_color=color.gray, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+
+    table.cell(t, 0, 4, "OR High:", text_color=color.white, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+    table.cell(t, 1, 4, orComplete ? str.tostring(orHigh, format.mintick) : "building...", text_color=orColor, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+
+    table.cell(t, 0, 5, "OR Low:", text_color=color.white, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+    table.cell(t, 1, 5, orComplete ? str.tostring(orLow, format.mintick) : "building...", text_color=orColor, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+
+    table.cell(t, 0, 6, "Score:", text_color=color.white, bgcolor=color.new(color.black, 70), text_size=size.tiny)
+    table.cell(t, 1, 6, str.tostring(biasScore) + "/3", text_color=biasClr, bgcolor=color.new(color.black, 70), text_size=size.tiny)

@@ -1,0 +1,332 @@
+//@version=6
+indicator("Session Levels", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+const string TZ = "America/New_York"
+const string G  = "General"
+
+// ── Inputs ──────────────────────────────────────────────────────────────
+lblSizeIn = input.string("Tiny", "Label size", options = ["Tiny", "Small"], group = G)
+lineW     = input.int(1, "Line width", minval = 1, maxval = 4, group = G)
+daysShow  = input.int(1, "Days to show", minval = 1, maxval = 10, group = G)
+
+showAsia = input.bool(true, "Show", inline = "as", group = "Asia")
+colAsia  = input.color(#B39DDB, "", inline = "as", group = "Asia")
+sessAsia = input.session("1800-0300", "", inline = "as", group = "Asia")
+
+showLon = input.bool(true, "Show", inline = "lo", group = "London")
+colLon  = input.color(#85C1E9, "", inline = "lo", group = "London")
+sessLon = input.session("0300-0830", "", inline = "lo", group = "London")
+
+showNY = input.bool(true, "Show", inline = "ny", group = "New York")
+colNY  = input.color(#F5B041, "", inline = "ny", group = "New York")
+sessNY = input.session("0930-1600", "", inline = "ny", group = "New York")
+
+showPD = input.bool(false, "Show", inline = "pd", group = "PDH/PDL (previous trading day, 18:00-17:00 ET)")
+colPD  = input.color(#EF9A9A, "", inline = "pd", group = "PDH/PDL (previous trading day, 18:00-17:00 ET)")
+
+lblSize = lblSizeIn == "Tiny" ? size.tiny : size.small
+// "within 1 tick": prices are tick multiples, so 1.5 ticks = at most one tick apart, safe from float error
+tol = syminfo.mintick * 1.5
+
+// ── Types ───────────────────────────────────────────────────────────────
+// One drawn high/low pair of a session instance
+type Lvl
+    int    key
+    string hiName
+    string loName
+    color  col
+    float  hi
+    float  lo
+    int    x1
+    int    x2
+    line   hiLn
+    line   loLn
+    label  hiLb
+    label  loLb
+    float  hiY
+    float  loY
+    bool   hiShown = false
+    bool   loShown = false
+    int    hiAdopt = -1   // key of the day whose PDH took over this line (protects it from pruning)
+    int    loAdopt = -1
+    bool   done    = false
+    bool   isLast  = false   // latest completed instance of its session
+    bool   hiSwept = false
+    bool   loSwept = false
+    bool   hiDel   = false
+    bool   loDel   = false
+
+type Sess
+    string name
+    color  col
+    bool   show
+    int    lastKey = -1
+    Lvl    cur
+    Lvl    last
+
+// One PDH or PDL line; ln/lb may be a previous-day session line it took over
+type Ext
+    int   key
+    float lvl
+    bool  isHi
+    line  ln
+    label lb
+    bool  live    = true
+    bool  adopted = false
+
+newLvl(int key, string hiName, string loName, color col, float hi, float lo) =>
+    Lvl.new(key, hiName, loName, col, hi, lo, bar_index, bar_index,
+         line.new(bar_index, hi, bar_index, hi, color = col, width = lineW, style = line.style_solid),
+         line.new(bar_index, lo, bar_index, lo, color = col, width = lineW, style = line.style_solid),
+         label.new(bar_index, hi, hiName, style = label.style_label_lower_right, color = color(na), textcolor = col, size = lblSize),
+         label.new(bar_index, lo, loName, style = label.style_label_lower_right, color = color(na), textcolor = col, size = lblSize))
+
+place(line ln, label lb, int x1, int x2, float y, string txt, color col) =>
+    ln.set_xy1(x1, y)
+    ln.set_xy2(x2, y)
+    ln.set_color(col)
+    lb.set_xy(x2, y)
+    lb.set_text(txt)
+    lb.set_textcolor(col)
+
+hide(line ln, label lb) =>
+    ln.set_color(color(na))
+    lb.set_text("")
+
+method mark(Lvl l, bool isHi, bool shown, float y) =>
+    if isHi
+        l.hiShown := shown
+        l.hiY     := y
+    else
+        l.loShown := shown
+        l.loY     := y
+
+
+// New instance when the trading-day key changes, so overnight sessions never split
+method step(Sess s, bool inS, int key, array<Lvl> today, array<Lvl> hist) =>
+    if s.show and inS
+        if key != s.lastKey
+            s.cur := newLvl(key, s.name + " High", s.name + " Low", s.col, high, low)
+            today.push(s.cur)
+            hist.push(s.cur)
+            s.lastKey := key
+        else
+            Lvl c = s.cur
+            c.hi := math.max(c.hi, high)
+            c.lo := math.min(c.lo, low)
+            c.x2 := bar_index
+
+// The first bar after a session ends makes it that session's latest completed instance
+method finish(Sess s, bool inS) =>
+    if s.show and not inS and not na(s.cur)
+        Lvl c = s.cur
+        if not c.done
+            if not na(s.last)
+                Lvl p = s.last
+                p.isLast := false
+            c.done   := true
+            c.isLast := true
+            s.last   := c
+
+// Marks the latest completed instance swept once price trades at least one tick through it
+method watch(Sess s) =>
+    if not na(s.last)
+        Lvl l = s.last
+        if high - l.hi >= syminfo.mintick * 0.5
+            l.hiSwept := true
+        if l.lo - low >= syminfo.mintick * 0.5
+            l.loSwept := true
+
+// Draws a set of same-day highs (or lows); levels within 1 tick become one line spanning all of them
+drawSide(array<Lvl> lv, bool isHi) =>
+    int n = lv.size()
+    if n > 0
+        array<bool> used = array.new_bool(n, false)
+        for i = 0 to n - 1
+            if not used.get(i)
+                Lvl a = lv.get(i)
+                float p = isHi ? a.hi : a.lo
+                float y = p
+                int x1 = a.x1
+                int x2 = a.x2
+                array<string> names = array.from(isHi ? a.hiName : a.loName)
+                array<Lvl> mem = array.new<Lvl>()
+                if i < n - 1
+                    for j = i + 1 to n - 1
+                        Lvl b = lv.get(j)
+                        float q = isHi ? b.hi : b.lo
+                        if not used.get(j) and b.key == a.key and math.abs(q - p) <= tol
+                            used.set(j, true)
+                            names.push(isHi ? b.hiName : b.loName)
+                            y  := isHi ? math.max(y, q) : math.min(y, q)
+                            x1 := math.min(x1, b.x1)
+                            x2 := math.max(x2, b.x2)
+                            hide(isHi ? b.hiLn : b.loLn, isHi ? b.hiLb : b.loLb)
+                            mem.push(b)
+                place(isHi ? a.hiLn : a.loLn, isHi ? a.hiLb : a.loLb, x1, x2, y, names.join(" and "), a.col)
+                a.mark(isHi, true, y)
+                // hidden members remember the group's price so a PDH/PDL takeover covers them too
+                for b in mem
+                    b.mark(isHi, false, y)
+
+// Session levels older than the Days-to-show window survive only while they are their session's
+// latest completed, unswept instance; returns them per side so they can be redrawn
+pruneOld(array<Lvl> hist, array<Lvl> keepHi, array<Lvl> keepLo, int cutoff) =>
+    keepHi.clear()
+    keepLo.clear()
+    int n = hist.size()
+    if n > 0
+        for i = n - 1 to 0
+            Lvl l = hist.get(i)
+            if l.key <= cutoff
+                // a side taken over by a PDH/PDL still in the window belongs to that line
+                if not l.hiDel and l.hiAdopt <= cutoff
+                    if l.isLast and not l.hiSwept
+                        keepHi.unshift(l)
+                    else
+                        l.hiDel := true
+                        l.hiLn.delete()
+                        l.hiLb.delete()
+                if not l.loDel and l.loAdopt <= cutoff
+                    if l.isLast and not l.loSwept
+                        keepLo.unshift(l)
+                    else
+                        l.loDel := true
+                        l.loLn.delete()
+                        l.loLb.delete()
+                if l.hiDel and l.loDel
+                    hist.remove(i)
+
+// PDH/PDL for the new day: take over a previous-day session line within 1 tick, else draw a dotted line from the extreme's bar
+newExt(array<Lvl> prev, int key, float lvl, int x1, bool isHi) =>
+    Lvl best = na
+    float bestD = 0.0
+    int n = prev.size()
+    if n > 0
+        for i = 0 to n - 1
+            Lvl l = prev.get(i)
+            float d = math.abs((isHi ? l.hiY : l.loY) - lvl)
+            if (isHi ? l.hiShown : l.loShown) and d <= tol and (na(best) or d < bestD)
+                best  := l
+                bestD := d
+    Ext e = na
+    if na(best)
+        e := Ext.new(key, lvl, isHi,
+             line.new(x1, lvl, bar_index, lvl, color = colPD, width = lineW, style = line.style_dotted),
+             label.new(bar_index, lvl, isHi ? "PDH" : "PDL", style = label.style_label_lower_right, color = color(na), textcolor = colPD, size = lblSize))
+    else
+        line  ln = isHi ? best.hiLn : best.loLn
+        label lb = isHi ? best.hiLb : best.loLb
+        lb.set_text(lb.get_text() + (isHi ? " and PDH" : " and PDL"))
+        float gy = isHi ? best.hiY : best.loY
+        for l in prev
+            // the anchor plus any members hidden in its merged group
+            if math.abs((isHi ? l.hiY : l.loY) - gy) < syminfo.mintick * 0.5
+                if isHi
+                    l.hiAdopt := key
+                else
+                    l.loAdopt := key
+        e := Ext.new(key, lvl, isHi, ln, lb, adopted = true)
+    e
+
+// Grows the line to this bar; the first bar trading through the level (sweep) is its last
+method extend(Ext e) =>
+    if not na(e)
+        if e.live
+            e.ln.set_x2(bar_index)
+            e.lb.set_x(bar_index)
+            float through = e.isHi ? high - e.lvl : e.lvl - low
+            if through >= syminfo.mintick * 0.5
+                e.live := false
+
+// ── State ───────────────────────────────────────────────────────────────
+var array<Lvl> hist  = array.new<Lvl>()   // session levels drawn, oldest first
+var array<Lvl> today = array.new<Lvl>()   // session levels of the current trading day
+var array<Ext> exts  = array.new<Ext>()   // PDH/PDL lines, oldest first
+var array<int> days  = array.new<int>()
+var array<Lvl> keepHi = array.new<Lvl>()  // older session highs/lows still drawn (latest completed, unswept)
+var array<Lvl> keepLo = array.new<Lvl>()
+
+var Sess asia = Sess.new("Asia", colAsia, showAsia)
+var Sess lon  = Sess.new("London", colLon, showLon)
+var Sess ny   = Sess.new("New York", colNY, showNY)
+
+var int   dayKey   = -1
+var int   dayCount = 0
+var float dHi      = na
+var float dLo      = na
+var int   dHiBar   = na
+var int   dLoBar   = na
+var Ext   pdH      = na
+var Ext   pdL      = na
+var int   cutoff   = 0      // newest trading-day key outside the Days-to-show window
+
+// Trading-day key: +6h pushes 18:00 ET into the next date, so Asia..NY share one key
+int tShift = time + 6 * 3600000
+int tdKey  = year(tShift, TZ) * 10000 + month(tShift, TZ) * 100 + dayofmonth(tShift, TZ)
+
+bool inAsia = not na(time(timeframe.period, sessAsia + ":1234567", TZ))
+bool inLon  = not na(time(timeframe.period, sessLon + ":1234567", TZ))
+bool inNY   = not na(time(timeframe.period, sessNY + ":1234567", TZ))
+
+// ── Logic ───────────────────────────────────────────────────────────────
+if timeframe.isintraday
+    if tdKey != dayKey
+        // Yesterday's PDH/PDL end with yesterday
+        if not na(pdH)
+            pdH.live := false
+            pdL.live := false
+        pdH := na
+        pdL := na
+        // Skip PDH/PDL until a full previous day has been seen (the first day on the chart is partial)
+        if showPD and dayCount >= 2
+            pdH := newExt(today, tdKey, dHi, dHiBar, true)
+            pdL := newExt(today, tdKey, dLo, dLoBar, false)
+            exts.push(pdH)
+            exts.push(pdL)
+        dayKey   := tdKey
+        dayCount += 1
+        dHi      := high
+        dLo      := low
+        dHiBar   := bar_index
+        dLoBar   := bar_index
+        today.clear()
+        days.push(tdKey)
+        while days.size() > daysShow
+            cutoff := days.shift()
+            while exts.size() > 0
+                if exts.first().key > cutoff
+                    break
+                Ext e = exts.shift()
+                // a taken-over session line is pruned with its session level instead
+                if not e.adopted
+                    e.ln.delete()
+                    e.lb.delete()
+    else
+        if high > dHi
+            dHi    := high
+            dHiBar := bar_index
+        if low < dLo
+            dLo    := low
+            dLoBar := bar_index
+
+    asia.step(inAsia, tdKey, today, hist)
+    lon.step(inLon, tdKey, today, hist)
+    ny.step(inNY, tdKey, today, hist)
+
+    asia.finish(inAsia)
+    lon.finish(inLon)
+    ny.finish(inNY)
+    asia.watch()
+    lon.watch()
+    ny.watch()
+
+    pruneOld(hist, keepHi, keepLo, cutoff)
+
+    drawSide(today, true)
+    drawSide(today, false)
+    drawSide(keepHi, true)
+    drawSide(keepLo, false)
+
+    pdH.extend()
+    pdL.extend()

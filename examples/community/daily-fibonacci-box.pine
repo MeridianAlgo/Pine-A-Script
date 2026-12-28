@@ -1,0 +1,97 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Daily Fibonacci Box", shorttitle="DFB", overlay=true, max_bars_back=500, max_boxes_count=500)
+
+tf        = input.timeframe("D", "Timeframe")
+geriGit   = input.int(10, "Box History", minval=1, maxval=50)
+bordColor = input.color(color.new(color.gray, 20), "Border Color")
+
+// --- DATA ---
+dHigh  = request.security(syminfo.tickerid, tf, high[1],  lookahead=barmerge.lookahead_on)
+dLow   = request.security(syminfo.tickerid, tf, low[1],   lookahead=barmerge.lookahead_on)
+dOpen  = request.security(syminfo.tickerid, tf, open[1],  lookahead=barmerge.lookahead_on)
+dClose = request.security(syminfo.tickerid, tf, close[1], lookahead=barmerge.lookahead_on)
+dTime  = request.security(syminfo.tickerid, tf, time[1],  lookahead=barmerge.lookahead_on)
+
+isNewDay = ta.change(dTime) != 0
+
+// --- FIBONACCI LEVELS ---
+// Bullish: 0=LOW, 100=HIGH
+// Bearish: 0=HIGH, 100=LOW
+f_levels(h, l, o, c) =>
+    r      = h - l
+    up     = c >= o
+    s0     = up ? l           : h
+    s236   = up ? l + r*0.236 : h - r*0.236
+    s382   = up ? l + r*0.382 : h - r*0.382
+    s500   = up ? l + r*0.500 : h - r*0.500
+    s618   = up ? l + r*0.618 : h - r*0.618
+    s786   = up ? l + r*0.786 : h - r*0.786
+    s100   = up ? h           : l
+    [s0, s236, s382, s500, s618, s786, s100]
+
+// --- ARRAYS ---
+var box[] f6 = array.new_box()
+var box[] f5 = array.new_box()
+var box[] f4 = array.new_box()
+var box[] f3 = array.new_box()
+var box[] f2 = array.new_box()
+var box[] f1 = array.new_box()
+
+f_clean(arr, maks) =>
+    while array.size(arr) > maks
+        box.delete(array.shift(arr))
+
+f_close(arr, idx) =>
+    if array.size(arr) >= 2
+        box.set_right(array.get(arr, array.size(arr) - 2), idx)
+
+f_update(arr, top, bot, idx) =>
+    if array.size(arr) > 0
+        b = array.get(arr, array.size(arr) - 1)
+        box.set_top(b, top)
+        box.set_bottom(b, bot)
+        box.set_right(b, idx + 1)
+
+// --- NEW PERIOD ---
+if isNewDay
+    sol = bar_index
+    bH  = dHigh[1]
+    bL  = dLow[1]
+    bO  = dOpen[1]
+    bC  = dClose[1]
+
+    if not na(bH) and not na(bL) and bH > bL
+        [s0, s236, s382, s500, s618, s786, s100] = f_levels(bH, bL, bO, bC)
+
+        array.push(f6, box.new(sol, s100, sol+1, s786, border_color=bordColor, border_width=1, bgcolor=color.new(color.red,    75)))
+        array.push(f5, box.new(sol, s786, sol+1, s618, border_color=bordColor, border_width=1, bgcolor=color.new(color.orange, 75)))
+        array.push(f4, box.new(sol, s618, sol+1, s500, border_color=bordColor, border_width=1, bgcolor=color.new(color.yellow, 75)))
+        array.push(f3, box.new(sol, s500, sol+1, s382, border_color=bordColor, border_width=1, bgcolor=color.new(color.green,  75)))
+        array.push(f2, box.new(sol, s382, sol+1, s236, border_color=bordColor, border_width=1, bgcolor=color.new(color.blue,   75)))
+        array.push(f1, box.new(sol, s236, sol+1, s0,   border_color=bordColor, border_width=1, bgcolor=color.new(color.purple, 75)))
+
+        f_close(f6, bar_index), f_close(f5, bar_index), f_close(f4, bar_index)
+        f_close(f3, bar_index), f_close(f2, bar_index), f_close(f1, bar_index)
+
+        f_clean(f6, geriGit), f_clean(f5, geriGit), f_clean(f4, geriGit)
+        f_clean(f3, geriGit), f_clean(f2, geriGit), f_clean(f1, geriGit)
+
+// --- UPDATE ACTIVE BOX ---
+if array.size(f6) > 0
+    aH = dHigh[1]
+    aL = dLow[1]
+    aO = dOpen[1]
+    aC = dClose[1]
+
+    if not na(aH) and not na(aL) and aH > aL
+        [s0, s236, s382, s500, s618, s786, s100] = f_levels(aH, aL, aO, aC)
+
+        f_update(f6, s100, s786, bar_index)
+        f_update(f5, s786, s618, bar_index)
+        f_update(f4, s618, s500, bar_index)
+        f_update(f3, s500, s382, bar_index)
+        f_update(f2, s382, s236, bar_index)
+        f_update(f1, s236, s0,   bar_index)

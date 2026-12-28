@@ -1,0 +1,109 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Line Break Signal", shorttitle="LB Signal", overlay=true, max_labels_count=500)
+
+// ─── INPUTS ───────────────────────────────────────────────────
+lb_lines = input.int(5,  "Line Break Değeri", minval=2, maxval=20)
+lb_tf    = input.timeframe("", "Periyot (boş=aktif)")
+
+// ─── LINE BREAK VERİSİ ────────────────────────────────────────
+lbTicker = ticker.linebreak(syminfo.tickerid, lb_lines)
+secTf    = lb_tf == "" ? timeframe.period : lb_tf
+
+lb_open  = request.security(lbTicker, secTf, open,  lookahead=barmerge.lookahead_on)
+lb_close = request.security(lbTicker, secTf, close, lookahead=barmerge.lookahead_on)
+lb_time  = request.security(lbTicker, secTf, time,  lookahead=barmerge.lookahead_on)
+
+// ─── YÖN TESPİTİ ─────────────────────────────────────────────
+lb_bull = lb_close > lb_open
+lb_bear = lb_close < lb_open
+
+// Yön değişimi bir önceki barda kapandı, bu barda sinyal ver
+isNewBar  = ta.change(lb_time) != 0
+dirChange = isNewBar[1] and ta.change(lb_bull[1] ? 1 : -1) != 0
+
+buySignal  = dirChange and lb_bull[1]
+sellSignal = dirChange and lb_bear[1]
+
+// ─── POZİSYON TAKİBİ ─────────────────────────────────────────
+var int   lastSignal     = 0
+var float entryPrice     = na
+var int   entryBar       = na
+var float[] tradeResults = array.new_float(0)
+
+if buySignal and lastSignal != 1
+    if lastSignal == -1 and not na(entryPrice)
+        pnl = entryPrice - close
+        array.push(tradeResults, pnl)
+        label.new(bar_index, low,
+             text="CLOSE\n" + (pnl >= 0 ? "+" : "") + str.tostring(math.round(pnl, 2)),
+             color=pnl >= 0 ? color.green : color.red,
+             textcolor=color.white, style=label.style_label_up, size=size.small)
+
+    entryPrice := close
+    entryBar   := bar_index
+    lastSignal := 1
+    label.new(bar_index, low,
+         text="BUY\n" + str.tostring(math.round(close, 2)),
+         color=color.green, textcolor=color.white,
+         style=label.style_label_up, size=size.small)
+
+if sellSignal and lastSignal != -1
+    if lastSignal == 1 and not na(entryPrice)
+        pnl = close - entryPrice
+        array.push(tradeResults, pnl)
+        label.new(bar_index, high,
+             text="CLOSE\n" + (pnl >= 0 ? "+" : "") + str.tostring(math.round(pnl, 2)),
+             color=pnl >= 0 ? color.green : color.red,
+             textcolor=color.white, style=label.style_label_down, size=size.small)
+
+    entryPrice := close
+    entryBar   := bar_index
+    lastSignal := -1
+    label.new(bar_index, high,
+         text="SELL\n" + str.tostring(math.round(close, 2)),
+         color=color.red, textcolor=color.white,
+         style=label.style_label_down, size=size.small)
+
+// ─── 4. BARDA KAPAT (giriş barı dahil, yani bar_index - entryBar == 3) ───
+if lastSignal != 0 and not na(entryBar)
+    if bar_index - entryBar == 3
+        pnl = lastSignal == 1 ? close - entryPrice : entryPrice - close
+        array.push(tradeResults, pnl)
+
+        label.new(bar_index, lastSignal == 1 ? high : low,
+             text="CLOSE +4\n" + (pnl >= 0 ? "+" : "") + str.tostring(math.round(pnl, 2)),
+             color=pnl >= 0 ? color.new(color.green, 30) : color.new(color.red, 30),
+             textcolor=color.white,
+             style=lastSignal == 1 ? label.style_label_down : label.style_label_up,
+             size=size.small)
+
+        entryPrice := na
+        entryBar   := na
+        lastSignal := 0
+
+// Son 10 işlem
+if array.size(tradeResults) > 10
+    array.shift(tradeResults)
+
+float totalPnL = array.size(tradeResults) > 0 ? array.sum(tradeResults) : 0.0
+
+// ─── PERFORMANS PANELİ ────────────────────────────────────────
+var table perfTable = table.new(position.top_right, 2, 2,
+     bgcolor=color.new(color.black, 20), border_width=1, border_color=color.gray)
+
+if barstate.islast
+    color cellColor = totalPnL >= 0 ? color.new(color.green, 30) : color.new(color.red, 30)
+    string panelText = array.size(tradeResults) == 0 ? "Waiting..." :
+         (totalPnL >= 0 ? "+" : "") + str.tostring(math.round(totalPnL, 2))
+
+    table.cell(perfTable, 0, 0, "Last 10 Trades",
+         text_color=color.white, text_size=size.small)
+    table.cell(perfTable, 1, 0, panelText,
+         bgcolor=cellColor, text_color=color.white, text_size=size.small)
+    table.cell(perfTable, 0, 1, "LB: " + str.tostring(lb_lines),
+         text_color=color.gray, text_size=size.tiny)
+    table.cell(perfTable, 1, 1, "TF: " + (lb_tf == "" ? timeframe.period : lb_tf),
+         text_color=color.gray, text_size=size.tiny)

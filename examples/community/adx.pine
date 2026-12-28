@@ -1,0 +1,18 @@
+//@id adx
+//@name.en Average Directional Index
+//@name.zh 平均趋向指数
+//@short ADX
+//@category trend
+//@aliases ADX average directional index trend strength 平均趋向 趋势强度
+//@desc.en How strong the trend is, whichever way it goes; readings above 25 are usually called a trend.
+//@desc.zh 趋势的强弱（不分方向），一般认为 25 以上为有趋势。
+//@formula ADX = 100*RMA(|+DI - -DI| / (+DI + -DI), 14)
+//@source J. W. Wilder, New Concepts in Technical Trading Systems (1978)
+//@version=6
+indicator("Average Directional Index", "ADX", format = format.price, precision = 2)
+adxLen = input.int(14, "ADX smoothing", minval = 1, maxval = 500, step = 1)
+diLen = input.int(14, "DI length", minval = 1, maxval = 500, step = 1)
+level = input.float(25.0, "Trend level", minval = 0, maxval = 100, step = 1)
+[plus, minus, adx] = ta.dmi(diLen, adxLen)
+hline(level, "Trend level", color = #787b86, linestyle = hline.style_dashed)
+plot(adx, "ADX", color = #f50057, linewidth = 2)

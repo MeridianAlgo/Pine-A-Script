@@ -1,0 +1,55 @@
+//@version=5
+// PipAtlas - Pivot Points (Classic). MIT License, original PipAtlas code.
+// Education only, never financial advice. https://pipatlas.com
+indicator("PipAtlas Pivot Points (Classic)", shorttitle = "PipAtlas Pivots", overlay = true, max_labels_count = 20)
+
+tfIn   = input.string("Daily", "Pivot period", options = ["Daily", "Weekly", "Monthly"])
+showR3 = input.bool(true, "Show R3 and S3")
+showLb = input.bool(true, "Labels")
+colP   = input.color(color.new(#DAA520, 0), "Pivot colour")
+colR   = input.color(color.new(#CD5C5C, 0), "Resistance colour")
+colS   = input.color(color.new(#2E8B57, 0), "Support colour")
+
+tf = tfIn == "Daily" ? "D" : tfIn == "Weekly" ? "W" : "M"
+
+// High, low and close of the FINISHED previous period. [1] with lookahead_on
+// uses completed periods only, so the levels never change mid-period.
+[ph, pl, pc] = request.security(syminfo.tickerid, tf, [high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
+
+pp = (ph + pl + pc) / 3
+rg = ph - pl
+r1 = 2 * pp - pl
+s1 = 2 * pp - ph
+r2 = pp + rg
+s2 = pp - rg
+r3 = ph + 2 * (pp - pl)
+s3 = pl - 2 * (ph - pp)
+
+okTf = timeframe.in_seconds() < timeframe.in_seconds(tf)
+brk  = timeframe.change(tf)
+f(x) => okTf and not brk ? x : na
+
+plot(f(pp), "P",  colP, 1, plot.style_linebr)
+plot(f(r1), "R1", colR, 1, plot.style_linebr)
+plot(f(s1), "S1", colS, 1, plot.style_linebr)
+plot(f(r2), "R2", colR, 1, plot.style_linebr)
+plot(f(s2), "S2", colS, 1, plot.style_linebr)
+plot(showR3 ? f(r3) : na, "R3", colR, 1, plot.style_linebr)
+plot(showR3 ? f(s3) : na, "S3", colS, 1, plot.style_linebr)
+
+var label[] lbs = array.new_label()
+if barstate.islast
+    for lb in lbs
+        label.delete(lb)
+    array.clear(lbs)
+    if okTf and showLb and not na(pp)
+        array.push(lbs, label.new(bar_index + 3, pp, "P " + str.tostring(pp, format.mintick), style = label.style_none, textcolor = colP, size = size.small))
+        array.push(lbs, label.new(bar_index + 3, r1, "R1 " + str.tostring(r1, format.mintick), style = label.style_none, textcolor = colR, size = size.small))
+        array.push(lbs, label.new(bar_index + 3, s1, "S1 " + str.tostring(s1, format.mintick), style = label.style_none, textcolor = colS, size = size.small))
+        array.push(lbs, label.new(bar_index + 3, r2, "R2 " + str.tostring(r2, format.mintick), style = label.style_none, textcolor = colR, size = size.small))
+        array.push(lbs, label.new(bar_index + 3, s2, "S2 " + str.tostring(s2, format.mintick), style = label.style_none, textcolor = colS, size = size.small))
+        if showR3
+            array.push(lbs, label.new(bar_index + 3, r3, "R3 " + str.tostring(r3, format.mintick), style = label.style_none, textcolor = colR, size = size.small))
+            array.push(lbs, label.new(bar_index + 3, s3, "S3 " + str.tostring(s3, format.mintick), style = label.style_none, textcolor = colS, size = size.small))
+
+alertcondition(okTf and ta.cross(close, pp), "Price crossed the pivot", "{{ticker}} crossed its pivot level - an observation, not a signal")

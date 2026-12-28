@@ -1,0 +1,193 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Mariashi System R", shorttitle="Mariashi R", overlay=true)
+
+// ==========================================
+// 1. INPUTS
+// ==========================================
+atrLength   = input.int(14, minval=1, title="ATR Period (Brick Size)")
+brickWeight = input.float(3.0, minval=0.1, maxval=6.0, title="ATR Brick Size Multiplier", step=0.1)
+atrMult     = input.float(2.0, "Stop ATR Çarpanı", minval=0.1, step=0.1)
+showLast    = input.int(10, "Kaç İşlem Geriye", minval=1, maxval=500)
+
+var int   lastSignal   = 0
+var float lastSigPrice = na
+var float trailingStop = na
+var int   consecBricks = 0
+var float[] results    = array.new_float(0)
+
+var float entryPrice   = na
+var float entryAtr     = na
+var float stopLevel    = na
+var int   entryBar     = na
+
+// ==========================================
+// 2. BRICK ENGINE — DOKUNULMADI
+// ==========================================
+brickSize = ta.atr(atrLength) * brickWeight
+atrVal    = ta.atr(atrLength)
+
+var float virtualClose = close
+var float virtualOpen  = open
+
+bool greenBrick = close > nz(virtualClose[1]) + brickSize
+bool redBrick   = close < nz(virtualClose[1]) - brickSize
+
+if greenBrick
+    virtualOpen  := nz(virtualClose[1])
+    virtualClose := virtualOpen + brickSize
+    if lastSignal == 1
+        consecBricks := consecBricks + 1
+    else if lastSignal == -1
+        consecBricks := 1
+else if redBrick
+    virtualOpen  := nz(virtualClose[1])
+    virtualClose := virtualOpen - brickSize
+    if lastSignal == -1
+        consecBricks := consecBricks + 1
+    else if lastSignal == 1
+        consecBricks := 1
+
+// ==========================================
+// 3. ADAPTIVE STOP — DOKUNULMADI
+// ==========================================
+float toleranceMult = 1.0
+if consecBricks >= 4 and consecBricks < 10
+    toleranceMult := 1.5
+else if consecBricks >= 10 and consecBricks < 27
+    toleranceMult := 2.0
+else if consecBricks >= 27
+    toleranceMult := 3.0
+
+if lastSignal == 1
+    float newStop = close - (brickSize * toleranceMult)
+    trailingStop := na(trailingStop) ? newStop : math.max(trailingStop, newStop)
+else if lastSignal == -1
+    float newStop = close + (brickSize * toleranceMult)
+    trailingStop := na(trailingStop) ? newStop : math.min(trailingStop, newStop)
+
+// ==========================================
+// 4. SİNYALLER — DOKUNULMADI
+// ==========================================
+buyCondition  = greenBrick and lastSignal != 1
+sellCondition = redBrick   and lastSignal != -1
+
+bool stopBuyTriggered  = lastSignal == 1  and close <= trailingStop
+bool stopSellTriggered = lastSignal == -1 and close >= trailingStop
+
+// ==========================================
+// 4B. POZİSYON KAPANIS — TEK KAPANIŞ KURALI
+// ==========================================
+var bool closedThisBar = false
+closedThisBar := false  // Her barda sıfırla
+
+// ÖNCE STOP KONTROL ET
+if lastSignal == 1 and not na(stopLevel) and not na(entryBar) and bar_index > entryBar and not closedThisBar
+    if close < stopLevel
+        closedThisBar := true
+        if bar_index >= entryBar - showLast
+            label.new(bar_index, low, text="-" + str.tostring(math.round(entryAtr * atrMult, 2)),
+                 color=color.red, textcolor=color.white,
+                 style=label.style_label_up, size=size.small)
+        array.push(results, -1.0)
+        lastSignal   := 0
+        trailingStop := na
+        entryPrice   := na
+        entryAtr     := na
+        stopLevel    := na
+        entryBar     := na
+
+if lastSignal == -1 and not na(stopLevel) and not na(entryBar) and bar_index > entryBar and not closedThisBar
+    if close > stopLevel
+        closedThisBar := true
+        if bar_index >= entryBar - showLast
+            label.new(bar_index, high, text="-" + str.tostring(math.round(entryAtr * atrMult, 2)),
+                 color=color.red, textcolor=color.white,
+                 style=label.style_label_down, size=size.small)
+        array.push(results, -1.0)
+        lastSignal   := 0
+        trailingStop := na
+        entryPrice   := na
+        entryAtr     := na
+        stopLevel    := na
+        entryBar     := na
+
+// SONRA TERS SİNYAL — STOP OLMDUYSA
+if not closedThisBar
+    if buyCondition or (stopSellTriggered and greenBrick)
+        if lastSignal == -1 and not na(entryPrice) and not na(entryAtr)
+            pnl = math.round(entryPrice - close, 2)
+            if not na(entryBar) and bar_index >= entryBar - showLast
+                label.new(bar_index, low,
+                     text=(pnl >= 0 ? "+" : "") + str.tostring(pnl),
+                     color=pnl >= 0 ? color.green : color.red,
+                     textcolor=color.white, style=label.style_label_up, size=size.small)
+            array.push(results, pnl)
+
+        lastSignal   := 1
+        lastSigPrice := close
+        trailingStop := close - (brickSize * 1.0)
+        consecBricks := 1
+        entryPrice   := close
+        entryAtr     := atrVal
+        stopLevel    := close - (atrVal * atrMult)
+        entryBar     := bar_index
+
+    if sellCondition or (stopBuyTriggered and redBrick)
+        if lastSignal == 1 and not na(entryPrice) and not na(entryAtr)
+            pnl = math.round(close - entryPrice, 2)
+            if not na(entryBar) and bar_index >= entryBar - showLast
+                label.new(bar_index, high,
+                     text=(pnl >= 0 ? "+" : "") + str.tostring(pnl),
+                     color=pnl >= 0 ? color.green : color.red,
+                     textcolor=color.white, style=label.style_label_down, size=size.small)
+            array.push(results, pnl)
+
+        lastSignal   := -1
+        lastSigPrice := close
+        trailingStop := close + (brickSize * 1.0)
+        consecBricks := 1
+        entryPrice   := close
+        entryAtr     := atrVal
+        stopLevel    := close + (atrVal * atrMult)
+        entryBar     := bar_index
+
+if array.size(results) > showLast
+    array.shift(results)
+
+float totalPnL = array.size(results) > 0 ? array.sum(results) : 0.0
+
+// ==========================================
+// 5. PLOT
+// ==========================================
+plot(lastSignal != 0 ? trailingStop : na, title="Mariashi Adaptive Stop", color=color.orange, style=plot.style_linebr, linewidth=2)
+plot(not na(stopLevel) ? stopLevel : na, "R Stop Level", color=color.new(color.purple, 40), linewidth=1, style=plot.style_stepline)
+
+// ==========================================
+// 6. PANEL
+// ==========================================
+var table perfTable = table.new(position=position.top_right, columns=2, rows=2,
+     bgcolor=color.new(color.black, 20), border_width=1, border_color=color.gray)
+
+if barstate.islast
+    color  cellColor = totalPnL >= 0 ? color.new(color.green, 30) : color.new(color.red, 30)
+    string panelText = array.size(results) == 0 ? "Waiting..." :
+         (totalPnL >= 0 ? "+" : "") + str.tostring(math.round(totalPnL, 1))
+    table.cell(perfTable, 0, 0, "Last " + str.tostring(showLast) + " Trades",
+         text_color=color.white, text_size=size.small)
+    table.cell(perfTable, 1, 0, panelText,
+         bgcolor=cellColor, text_color=color.white, text_size=size.small)
+    string stopText = na(stopLevel) ? "No Position" : str.tostring(math.round(stopLevel, 2))
+    color  stopCol  = lastSignal == 1 ? color.new(color.green, 30) : lastSignal == -1 ? color.new(color.red, 30) : color.new(color.gray, 30)
+    table.cell(perfTable, 0, 1, "Stop Level",
+         text_color=color.white, text_size=size.small)
+    table.cell(perfTable, 1, 1, stopText,
+         bgcolor=stopCol, text_color=color.white, text_size=size.small)
+
+// ==========================================
+// 7. ÜÇGENLER — DOKUNULMADI
+// ==========================================
+plotshape(buyCondition  or (stopSellTriggered and greenBrick), title="BUY",  style=shape.triangleup,   location=location.belowbar, color=color.green, size=size.small)
+plotshape(sellCondition or (stopBuyTriggered  and redBrick),   title="SELL", style=shape.triangledown, location=location.abovebar, color=color.red,   size=size.small)

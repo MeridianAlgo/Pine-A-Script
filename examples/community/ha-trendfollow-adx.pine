@@ -1,0 +1,106 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("HA TrendFollow ADX", shorttitle="HA-ST-ADX", overlay=true)
+
+// --- SETTINGS ---
+atrLength = input.int(defval=14,   title="ATR Period",             minval=1)
+factor    = input.float(defval=1.5, title="ATR Multiplier",        step=0.1)
+adxCoeff  = input.float(defval=0.01,title="ADX Sensitivity",       step=0.05)
+tradeCount = input.int(defval=10,  title="Last N Trades",          step=10, minval=10, maxval=100)
+
+// --- ADX CALCULATION ---
+[diplus, diminus, adx] = ta.dmi(14, 14)
+
+// --- DYNAMIC MULTIPLIER (adjusted by ADX) ---
+dynamicFactor = factor + (adx * adxCoeff)
+
+// --- HEIKEN ASHI DATA ---
+haTicker = ticker.heikinashi(syminfo.tickerid)
+[haO, haH, haL, haC] = request.security(haTicker, timeframe.period, [open, high, low, close], barmerge.gaps_off, barmerge.lookahead_off)
+
+// --- ATR CALCULATION ---
+tr  = math.max(math.max(haH - haL, math.abs(haH - haC[1])), math.abs(haL - haC[1]))
+atr = ta.rma(tr, atrLength)
+
+// --- BANDS (using dynamic multiplier) ---
+ha_hl2   = (haH + haL) / 2
+basic_ub = ha_hl2 + (dynamicFactor * atr)
+basic_lb = ha_hl2 - (dynamicFactor * atr)
+
+// --- SUPERTREND LOGIC ---
+var float final_ub = 0.0
+var float final_lb = 0.0
+var int   trend_dir = 1
+
+final_lb  := haC[1] > final_lb[1] ? math.max(basic_lb, final_lb[1]) : basic_lb
+final_ub  := haC[1] < final_ub[1] ? math.min(basic_ub, final_ub[1]) : basic_ub
+trend_dir := haC > final_ub[1] ? 1 : haC < final_lb[1] ? -1 : nz(trend_dir[1], 1)
+
+st_line   = trend_dir == 1 ? final_lb : final_ub
+
+// --- PLOT ---
+lineColor = trend_dir == 1 ? color.green : color.red
+plot(st_line, color=lineColor, style=plot.style_stepline, linewidth=3, title="HA SuperTrend")
+
+// --- LAST 3 HA BARS HIGH/LOW ---
+haMaxHigh3 = math.max(haH[1], haH[2], haH[3])
+haMinLow3  = math.min(haL[1], haL[2], haL[3])
+
+// --- SIGNALS (with last 3 bar rule) ---
+buySignal  = ta.change(trend_dir) != 0 and trend_dir ==  1 and haC > haMaxHigh3
+sellSignal = ta.change(trend_dir) != 0 and trend_dir == -1 and haC < haMinLow3
+
+// --- P&L TRACKING ---
+var int   lastSignal      = 0
+var float lastSignalPrice = na
+var float[] tradeResults  = array.new_float(0)
+
+if buySignal
+    string pnlText  = ""
+    color  lblColor = color.green
+    if lastSignal == -1 and not na(lastSignalPrice)
+        float pnl = lastSignalPrice - close  // Closing previous SELL trade
+        array.push(tradeResults, pnl)
+        pnlText := " (" + (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.#") + ")"
+        lblColor := pnl >= 0 ? color.green : color.red
+
+    label.new(x=bar_index, y=low, text="BUY" + pnlText + "\nADX: " + str.tostring(adx, "#.#"),
+         color=lblColor, textcolor=color.white, style=label.style_label_up, yloc=yloc.belowbar, size=size.small)
+
+    lastSignal      := 1
+    lastSignalPrice := close
+
+if sellSignal
+    string pnlText  = ""
+    color  lblColor = color.red
+    if lastSignal == 1 and not na(lastSignalPrice)
+        float pnl = close - lastSignalPrice  // Closing previous BUY trade
+        array.push(tradeResults, pnl)
+        pnlText := " (" + (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.#") + ")"
+        lblColor := pnl >= 0 ? color.green : color.red
+
+    label.new(x=bar_index, y=high, text="SELL" + pnlText + "\nADX: " + str.tostring(adx, "#.#"),
+         color=lblColor, textcolor=color.white, style=label.style_label_down, yloc=yloc.abovebar, size=size.small)
+
+    lastSignal      := -1
+    lastSignalPrice := close
+
+// Keep only last N trades
+if array.size(tradeResults) > tradeCount
+    array.shift(tradeResults)
+
+float totalPnL = array.sum(tradeResults)
+
+// --- PERFORMANCE PANEL ---
+var table perfTable = table.new(position=position.top_right, columns=2, rows=1,
+     bgcolor=color.new(color.black, 20), border_width=1, border_color=color.gray)
+
+if barstate.islast
+    color cellColor = totalPnL >= 0 ? color.new(color.green, 30) : color.new(color.red, 30)
+    table.cell(perfTable, column=0, row=0, text="Last " + str.tostring(tradeCount) + " Trades:",
+         text_color=color.white, text_size=size.small)
+    table.cell(perfTable, column=1, row=0,
+         text=(totalPnL >= 0 ? "+" : "") + str.tostring(totalPnL, "#.#"),
+         bgcolor=cellColor, text_color=color.white, text_size=size.small)

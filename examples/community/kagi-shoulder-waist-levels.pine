@@ -1,0 +1,78 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Kagi Shoulder and Waist Levels", shorttitle="Kagi S&W", overlay=true, max_bars_back=500, max_lines_count=500)
+
+// ─── INPUTS ───────────────────────────────────────────────────
+kagiReversal = input.float(50,  "Kagi Reversal",          minval=0.1, step=0.1)
+tf           = input.timeframe("", "Timeframe (empty=active)")
+shoulderColor = input.color(color.new(color.red,   0), "Shoulder Color")
+waistColor    = input.color(color.new(color.green, 0), "Waist Color")
+lineWidth     = input.int(3,  "Line Width")
+maxLines      = input.int(20, "Total Shoulder+Waist Count", minval=3, maxval=100)
+
+// ─── KAGI DATA ────────────────────────────────────────────────
+secTf = tf == "" ? timeframe.period : tf
+kTick = ticker.kagi(syminfo.tickerid, kagiReversal)
+
+kc0 = request.security(kTick, secTf, close,    lookahead=barmerge.lookahead_on)
+kc1 = request.security(kTick, secTf, close[1], lookahead=barmerge.lookahead_on)
+kc2 = request.security(kTick, secTf, close[2], lookahead=barmerge.lookahead_on)
+
+tfTime   = request.security(syminfo.tickerid, secTf, time, lookahead=barmerge.lookahead_on)
+isNewBar = ta.change(tfTime) != 0
+
+// Shoulder = local high on Kagi, Waist = local low on Kagi
+isShoulder = isNewBar and not na(kc2) and kc1 > kc0 and kc1 > kc2
+isWaist    = isNewBar and not na(kc2) and kc1 < kc0 and kc1 < kc2
+
+// ─── ARRAYS ───────────────────────────────────────────────────
+var line[] shoulderLines = array.new_line()
+var line[] waistLines    = array.new_line()
+var int    totalCount    = 0
+
+// Helper: delete oldest line across both arrays
+f_deleteOldest() =>
+    if array.size(shoulderLines) > 0 and array.size(waistLines) == 0
+        line.delete(array.shift(shoulderLines))
+    else if array.size(waistLines) > 0 and array.size(shoulderLines) == 0
+        line.delete(array.shift(waistLines))
+    else if array.size(shoulderLines) > 0 and array.size(waistLines) > 0
+        // Delete whichever is older (smaller x1)
+        ox = line.get_x1(array.get(shoulderLines, 0))
+        bx = line.get_x1(array.get(waistLines,    0))
+        if ox <= bx
+            line.delete(array.shift(shoulderLines))
+        else
+            line.delete(array.shift(waistLines))
+
+// ─── SHOULDER LINES ───────────────────────────────────────────
+if isShoulder
+    if array.size(shoulderLines) > 0
+        line.set_x2(array.get(shoulderLines, array.size(shoulderLines) - 1), bar_index - 1)
+    ln = line.new(bar_index - 1, kc1, bar_index, kc1,
+         color=shoulderColor, width=lineWidth, style=line.style_solid)
+    array.push(shoulderLines, ln)
+    totalCount := totalCount + 1
+    if totalCount > maxLines
+        f_deleteOldest()
+        totalCount := totalCount - 1
+
+// ─── WAIST LINES ──────────────────────────────────────────────
+if isWaist
+    if array.size(waistLines) > 0
+        line.set_x2(array.get(waistLines, array.size(waistLines) - 1), bar_index - 1)
+    ln = line.new(bar_index - 1, kc1, bar_index, kc1,
+         color=waistColor, width=lineWidth, style=line.style_solid)
+    array.push(waistLines, ln)
+    totalCount := totalCount + 1
+    if totalCount > maxLines
+        f_deleteOldest()
+        totalCount := totalCount - 1
+
+// ─── EXTEND LAST LINES TO CURRENT BAR ────────────────────────
+if array.size(shoulderLines) > 0
+    line.set_x2(array.get(shoulderLines, array.size(shoulderLines) - 1), bar_index)
+if array.size(waistLines) > 0
+    line.set_x2(array.get(waistLines, array.size(waistLines) - 1), bar_index)

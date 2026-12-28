@@ -1,0 +1,188 @@
+//@version=6
+indicator("HA 极值大底雷达 v1.4 [精简无HUD+大底金标]", shorttitle="HA大底雷达", overlay=false, max_labels_count=200)
+
+// ============================================================================
+// 1. 参数设置（极简实用，已移除 HUD 表格与 ADX 过滤）
+// ============================================================================
+grpHa    = "━━ 1. Heikin-Ashi 基础设置 ━━"
+haMode   = input.string("标准递归 HA", "HA 计算方式", options=["标准递归 HA", "TradingView 原生 HA"], group=grpHa)
+useEarly = input.bool(true, "启用提前1根反转判定 (收盘实体/Pinbar/假破)", group=grpHa)
+
+grpExt   = "━━ 2. 极值大底引擎 (对标 [-50, +50]) ━━"
+osWatch  = input.float(-35.0, "深超卖预警阈值 (浅绿灯带)", minval=-48.0, maxval=-20.0, step=1.0, group=grpExt)
+osGold   = input.float(-40.0, "极度超卖黄金坑 (荧光绿灯带)", minval=-49.0, maxval=-30.0, step=1.0, group=grpExt)
+obHot    = input.float(40.0,  "极度超买过热区 (珊瑚红灯带)", minval=30.0,  maxval=49.0,  step=1.0, group=grpExt)
+extWin   = input.int(5,       "黄金坑有效记忆窗口 (根)", minval=1, maxval=12, group=grpExt, tooltip="打入极度超卖后，允许在接下来 N 根内等待右侧止跌确认")
+reqEma   = input.bool(true,   "大底共振要求贴近 EMA100/200 或极端乖离", group=grpExt)
+bigCool  = input.int(12,      "大底标签防重复冷却 (根)", minval=3, maxval=50, group=grpExt)
+
+grpVis   = "━━ 3. 视觉与精简模式 ━━"
+onlyMajor = input.bool(false, "极致干净模式 (仅显示极值灯带与 💎大底/🔥大顶)", group=grpVis)
+showBg    = input.bool(true,  "开启极值与大底柔和光柱背景", group=grpVis)
+showV51   = input.bool(true,  "显示常规 V5.1 HA 反转星标 (★)", group=grpVis)
+v51Cool   = input.int(6,      "常规星标冷却 (根)", minval=1, maxval=20, group=grpVis)
+
+// ============================================================================
+// 2. 标准 Heikin-Ashi 计算（纯价格轴，零纵轴扭曲）
+// ============================================================================
+var float recO = na
+float recC = (open + high + low + close) / 4.0
+recO := na(recO[1]) ? (open + close) / 2.0 : (recO[1] + recC[1]) / 2.0
+float recH = math.max(high, math.max(recO, recC))
+float recL = math.min(low,  math.min(recO, recC))
+
+[tvO, tvH, tvL, tvC] = request.security(ticker.heikinashi(syminfo.tickerid), timeframe.period, [open, high, low, close])
+
+float haO = haMode == "标准递归 HA" ? recO : tvO
+float haH = haMode == "标准递归 HA" ? recH : tvH
+float haL = haMode == "标准递归 HA" ? recL : tvL
+float haC = haMode == "标准递归 HA" ? recC : tvC
+
+bool haBull = haC >= haO
+bool haBear = haC < haO
+
+// ============================================================================
+// 3. 主图结构与价格行为因子 (EMA + ATR + Pinbar / 假破)
+// ============================================================================
+float atr14  = math.max(ta.atr(14), syminfo.mintick)
+float ema25  = ta.ema(close, 25)
+float ema100 = ta.ema(close, 100)
+float ema200 = ta.ema(close, 200)
+
+float barRng   = math.max(high - low, syminfo.mintick)
+float barBody  = math.abs(close - open)
+float bodyRat  = barBody / barRng
+float dnWick   = math.min(open, close) - low
+float upWick   = high - math.max(open, close)
+
+bool bullPin   = close >= low + 0.65 * barRng and dnWick >= 0.45 * barRng and barRng >= 0.6 * atr14
+bool bearPin   = close <= high - 0.65 * barRng and upWick >= 0.45 * barRng and barRng >= 0.6 * atr14
+bool bearTrap  = low < ta.lowest(low, 10)[1] and close > ta.lowest(low, 10)[1] and close > open
+bool bullTrap  = high > ta.highest(high, 10)[1] and close < ta.highest(high, 10)[1] and close < open
+
+// 提前1根 + 标准 HA 翻转判定
+bool stdBullFlip   = haBull and haBear[1]
+bool stdBearFlip   = haBear and haBull[1]
+bool earlyBullA    = close > haO and close > open and bodyRat >= 0.48 and barBody >= 0.42 * atr14 and haBear[1]
+bool earlyBearA    = close < haO and close < open and bodyRat >= 0.48 and barBody >= 0.42 * atr14 and haBull[1]
+bool earlyBullB    = (bullPin or bearTrap) and haBear[1] and haBear[2]
+bool earlyBearB    = (bearPin or bullTrap) and haBull[1] and haBull[2]
+
+bool rightSideBull = stdBullFlip or (useEarly and (earlyBullA or earlyBullB))
+bool rightSideBear = stdBearFlip or (useEarly and (earlyBearA or earlyBearB))
+
+// ============================================================================
+// 4. 复合极值打分引擎 (严格映射至 [-50, +50]，复刻周线/日线超卖绿块)
+// ============================================================================
+float rsiPart   = (ta.rsi(close, 14) - 50.0) * 1.35
+float stochK    = ta.sma(ta.stoch(close, high, low, 14), 3)
+float stochPart = (stochK - 50.0) * 1.10
+float wprPart   = (ta.wpr(21) + 50.0) * 1.10
+
+float rawScore  = rsiPart * 0.40 + stochPart * 0.30 + wprPart * 0.30
+float extScore  = math.max(-50.0, math.min(50.0, ta.ema(rawScore, 2)))
+
+bool isOsWatch  = extScore <= osWatch and extScore > osGold
+bool isOsGold   = extScore <= osGold
+bool isObHot    = extScore >= obHot
+
+// 极值记忆窗口 + 大周期生命线支撑/极端乖离
+int barsSinceGoldOS = ta.barssince(isOsGold)
+int barsSinceHotOB  = ta.barssince(isObHot)
+bool inGoldWindow   = not na(barsSinceGoldOS) and barsSinceGoldOS <= extWin
+bool inHotWindow    = not na(barsSinceHotOB)  and barsSinceHotOB  <= extWin
+
+// 贴近 EMA100/200（周线/日线大底结构）或偏离 EMA25 超过 2.2 ATR（情绪洗盘极限）
+bool nearMajorSupport = low <= ema100 * 1.03 or low <= ema200 * 1.05 or close <= ema25 - 2.2 * atr14
+bool farMajorStretch  = high >= ema25 + 2.5 * atr14 or close >= ema200 * 1.35
+
+// ============================================================================
+// 5. 信号触发与防抖冷却
+// ============================================================================
+var int lastBigBull = na
+var int lastBigBear = na
+var int lastV51Bull = na
+var int lastV51Bear = na
+
+bool bigBullRaw = inGoldWindow and rightSideBull and (not reqEma or nearMajorSupport)
+bool bigBearRaw = inHotWindow  and rightSideBear and (not reqEma or farMajorStretch)
+
+bool majorBottom = bigBullRaw and (na(lastBigBull) or bar_index - lastBigBull >= bigCool)
+bool majorTop    = bigBearRaw and (na(lastBigBear) or bar_index - lastBigBear >= bigCool)
+
+if majorBottom
+    lastBigBull := bar_index
+if majorTop
+    lastBigBear := bar_index
+
+// 常规 V5.1 反转星标（大底/大顶已亮时不重复抢戏）
+bool v51BullRaw = rightSideBull and (bullPin or bearTrap or close > ema25) and not majorBottom
+bool v51BearRaw = rightSideBear and (bearPin or bullTrap or close < ema25) and not majorTop
+
+bool v51Bull = not onlyMajor and showV51 and v51BullRaw and (na(lastV51Bull) or bar_index - lastV51Bull >= v51Cool)
+bool v51Bear = not onlyMajor and showV51 and v51BearRaw and (na(lastV51Bear) or bar_index - lastV51Bear >= v51Cool)
+
+if v51Bull
+    lastV51Bull := bar_index
+if v51Bear
+    lastV51Bear := bar_index
+
+// ============================================================================
+// 6. 人性化高辨识度配色与渲染
+// ============================================================================
+// HA 蜡烛本体：柔和低饱和，让黄金坑和大底金标绝对突出
+color colHaBullBody = color.new(#26A69A, 10)
+color colHaBearBody = color.new(#EF5350, 15)
+color colGold       = #FFD166
+color colMint       = #00FF9D
+color colWatchMint  = color.new(#00E676, 55)
+color colCoral      = #FF4D6D
+
+color candleBody   = majorBottom ? colMint : majorTop ? colCoral : haBull ? colHaBullBody : colHaBearBody
+color candleBorder = majorBottom ? colGold : majorTop ? #FF9E00  : candleBody
+color candleWick   = majorBottom ? colGold : majorTop ? colCoral : haBull ? color.new(#26A69A, 25) : color.new(#EF5350, 25)
+
+plotcandle(haO, haH, haL, haC, title="Heikin-Ashi K线", color=candleBody, wickcolor=candleWick, bordercolor=candleBorder)
+
+// 副图底边 & 顶边极值灯带（固定贴边，绝不拉伸价格轴）
+plotshape(isOsWatch, title="深超卖预警灯带", style=shape.square, location=location.bottom, color=colWatchMint, size=size.tiny)
+plotshape(isOsGold,  title="黄金坑极值灯带", style=shape.square, location=location.bottom, color=colMint,      size=size.small)
+plotshape(isObHot,   title="过热超买灯带",   style=shape.square, location=location.top,    color=colCoral,     size=size.small)
+
+// 柔和背景探照灯光柱
+color bgCol = majorBottom ? color.new(colGold, 80) : majorTop ? color.new(colCoral, 82) : isOsGold ? color.new(colMint, 88) : isObHot ? color.new(colCoral, 90) : color(na)
+bgcolor(showBg ? bgCol : color(na), title="极值与大底光柱")
+
+// 大底/大顶醒目专属标签（精准贴在 HA K 线上下方）
+float ema200DistPct = (close - ema200) / ema200 * 100.0
+
+if majorBottom
+    string tipBull = "极值分: " + str.tostring(extScore, "#.1") + " (黄金坑)\n距 EMA200: " + str.tostring(ema200DistPct, "+#.1;-#.1") + "%\n右侧触发: " + (stdBullFlip ? "HA翻绿" : earlyBullB ? "Pinbar/熊陷阱" : "提前1根强阳")
+    label.new(bar_index, haL - atr14 * 0.35, "💎 大底共振", yloc=yloc.price, style=label.style_label_up, color=colGold, textcolor=#0B0E14, size=size.normal, tooltip=tipBull)
+
+if majorTop
+    string tipBear = "极值分: " + str.tostring(extScore, "#.1") + " (过热区)\n距 EMA200: " + str.tostring(ema200DistPct, "+#.1;-#.1") + "%\n右侧触发: " + (stdBearFlip ? "HA翻红" : earlyBearB ? "流星/牛陷阱" : "提前1根强阴")
+    label.new(bar_index, haH + atr14 * 0.35, "🔥 极值见顶", yloc=yloc.price, style=label.style_label_down, color=colCoral, textcolor=color.white, size=size.normal, tooltip=tipBear)
+
+// 常规 V5.1 星标（退居次位，不喧宾夺主）
+plotshape(v51Bull, title="常规多头共振", style=shape.triangleup,   location=location.belowbar, color=color.new(#4DD0E1, 25), size=size.tiny)
+plotshape(v51Bear, title="常规空头共振", style=shape.triangledown, location=location.abovebar, color=color.new(#FFAB91, 25), size=size.tiny)
+
+// ============================================================================
+// 7. 人性化双阶段原生推送警报（动态文案 + 固定条件双支持）
+// ============================================================================
+bool enterGoldAlert = isOsGold and not isOsGold[1]
+bool enterHotAlert  = isObHot  and not isObHot[1]
+
+if barstate.isconfirmed
+    if majorBottom
+        alert("💎【大底共振确认】" + syminfo.ticker + " (" + timeframe.period + ") 现价 " + str.tostring(close, format.mintick) + " | 极值分 " + str.tostring(extScore, "#.1") + " | 距EMA200 " + str.tostring(ema200DistPct, "+#.1;-#.1") + "%，右侧已出止跌信号，重点关注！", alert.freq_once_per_bar_close)
+    else if enterGoldAlert
+        alert("🟢【进入黄金坑预警】" + syminfo.ticker + " (" + timeframe.period + ") 现价 " + str.tostring(close, format.mintick) + " | 极值分跌破 " + str.tostring(extScore, "#.1") + "，先盯盘别急着接飞刀，等右侧大底确认。", alert.freq_once_per_bar_close)
+    else if majorTop
+        alert("🔥【极值见顶警惕】" + syminfo.ticker + " (" + timeframe.period + ") 现价 " + str.tostring(close, format.mintick) + " | 极值分 " + str.tostring(extScore, "#.1") + "，过热区出现右侧转弱，注意减仓保护利润。", alert.freq_once_per_bar_close)
+
+alertcondition(majorBottom,    title="💎 大底共振确认 (动手)", message="💎【大底共振】{{ticker}} ({{interval}}) 现价 {{close}}，黄金坑已出右侧止跌确认！")
+alertcondition(enterGoldAlert, title="🟢 进入黄金坑预警 (盯盘)", message="🟢【黄金坑预警】{{ticker}} ({{interval}}) 现价 {{close}}，已打入极度超卖区，准备盯盘！")
+alertcondition(majorTop,       title="🔥 极值见顶警惕",         message="🔥【极值见顶】{{ticker}} ({{interval}}) 现价 {{close}}，过热区出现右侧转弱！")
+alertcondition(enterHotAlert,  title="🔴 进入过热超买区",       message="🔴【过热预警】{{ticker}} ({{interval}}) 现价 {{close}}，进入极度超买区，勿追高！")

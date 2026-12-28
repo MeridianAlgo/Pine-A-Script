@@ -1,0 +1,25 @@
+//@id atr_stop
+//@name.en ATR Trailing Stop
+//@name.zh ATR 跟踪止损
+//@short ATR Stop
+//@category trend
+//@aliases ATR trailing stops average true range 跟踪 止损 真实波幅
+//@desc.en A stop a few average true ranges from each close that only moves in the direction of the trend.
+//@desc.zh 每根收盘价减（加）若干倍 ATR 的止损线，只顺着趋势方向移动。
+//@formula up: stop = max(stop[1], close - 3*ATR(21)); a close below it starts the other trend at close + 3*ATR(21); down mirrored
+//@source J. W. Wilder, New Concepts in Technical Trading Systems (1978); StockCharts ChartSchool, "ATR Trailing Stops"
+//@version=6
+indicator("ATR Trailing Stop", "ATR Stop", overlay = true)
+len = input.int(21, "ATR length", minval = 1, maxval = 1000, step = 1)
+mult = input.float(3.0, "Multiplier", minval = 0.1, maxval = 50, step = 0.1)
+src = input.source(close, "Source")
+room = mult * ta.atr(len)
+var int side = 1
+var float stop = na
+turns = side == 1 ? src < stop : src > stop
+side := not na(stop) and turns ? -side : side
+stop := side == 1 ? (na(stop) or turns ? src - room : math.max(stop, src - room)) : turns ? src + room : math.min(stop, src + room)
+plot(side == 1 ? stop : na, "Stop below", color = #26a69a, linewidth = 2, style = plot.style_linebr)
+plot(side == -1 ? stop : na, "Stop above", color = #ef5350, linewidth = 2, style = plot.style_linebr)
+alertcondition(side > side[1], "Turns up", "Close above the stop")
+alertcondition(side < side[1], "Turns down", "Close below the stop")

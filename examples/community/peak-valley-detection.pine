@@ -1,0 +1,37 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © oguz_ozturk9241
+
+//@version=6
+indicator("Peak and Valley Detection", shorttitle="Peak & Valley", overlay=true, max_bars_back=500, max_labels_count=500)
+
+// ─── INPUTS ───────────────────────────────────────────────────
+tf        = input.timeframe("", "Timeframe (empty=active)")
+solBar    = input.int(5,   "Left Bars",      minval=1, maxval=100)
+sagBar    = input.int(5,   "Right Bars",     minval=1, maxval=100)
+geriGit   = input.int(200, "Lookback Bars",  minval=10, maxval=500)
+peakColor = input.color(color.new(color.red,   0), "Peak Color")
+valleyColor = input.color(color.new(color.green, 0), "Valley Color")
+
+// ─── DATA ─────────────────────────────────────────────────────
+secTf = tf == "" ? timeframe.period : tf
+
+// Pivot hesabını üst TF'de yap
+tfPH = request.security(syminfo.tickerid, secTf, ta.pivothigh(high, solBar, sagBar), lookahead=barmerge.lookahead_off)
+tfPL = request.security(syminfo.tickerid, secTf, ta.pivotlow(low,   solBar, sagBar), lookahead=barmerge.lookahead_off)
+
+// ─── LABELS ───────────────────────────────────────────────────
+if not na(tfPH) and bar_index >= last_bar_index - geriGit
+    label.new(bar_index, tfPH,
+         text      = str.tostring(math.round(tfPH, 2)),
+         color     = color.new(peakColor, 80),
+         textcolor = peakColor,
+         style     = label.style_label_down,
+         size      = size.small)
+
+if not na(tfPL) and bar_index >= last_bar_index - geriGit
+    label.new(bar_index, tfPL,
+         text      = str.tostring(math.round(tfPL, 2)),
+         color     = color.new(valleyColor, 80),
+         textcolor = valleyColor,
+         style     = label.style_label_up,
+         size      = size.small)

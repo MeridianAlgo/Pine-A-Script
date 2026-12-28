@@ -1,0 +1,115 @@
+//@id auto_key_levels
+//@name.en Auto Key Levels
+//@name.zh 自动关键位
+//@short Key Levels
+//@category trend
+//@aliases key levels previous day high low POC value area VAH VAL 关键位 前日高低 控制点 价值区
+//@desc.en The open, high, low, close, point of control and value area of the last finished day, week, month, quarter or year.
+//@desc.zh 上一完整周期（日、周、月、季、年）的开高低收、成交量控制点和价值区上下沿。
+//@formula volume of each bar spread evenly over its range into N rows; POC = middle of the fullest row (the one nearest the centre when equal); value area = rows added from the POC, the fuller neighbour first, until 70 % of the volume
+//@source J. P. Steidlmayer, Steidlmayer on Markets (value area); CBOT Market Profile handbook
+//@version=6
+indicator("Auto Key Levels", "Key Levels", overlay = true)
+frame = input.string("Auto", "Period", options = ["Auto", "Day", "Week", "Month", "Quarter", "Year"], tooltip = "Auto: day on intraday charts, month on daily charts, year above.")
+showOhlc = input.bool(true, "Show open, high, low, close")
+showProfile = input.bool(true, "Show POC and value area")
+rows = input.int(24, "Profile rows", minval = 4, maxval = 200, step = 1)
+areaPct = input.float(70.0, "Value area (%)", minval = 1, maxval = 100, step = 1)
+showLabels = input.bool(true, "Show labels")
+tf = switch frame
+    "Day" => "D"
+    "Week" => "W"
+    "Month" => "M"
+    "Quarter" => "3M"
+    "Year" => "12M"
+    => timeframe.isintraday ? "D" : timeframe.isdaily ? "M" : "12M"
+var array<float> hs = array.new_float()
+var array<float> ls = array.new_float()
+var array<float> vs = array.new_float()
+var float curO = na
+var float preO = na
+var float preH = na
+var float preL = na
+var float preC = na
+var float poc = na
+var float vah = na
+var float val = na
+fresh = timeframe.change(tf)
+if fresh and array.size(hs) > 0
+    preO := curO
+    preH := array.max(hs)
+    preL := array.min(ls)
+    preC := close[1]
+    size_ = (preH - preL) / rows
+    filled = array.new_float(rows, 0.0)
+    for k = 0 to array.size(hs) - 1
+        h = array.get(hs, k)
+        l = array.get(ls, k)
+        v = array.get(vs, k)
+        first = size_ == 0 ? 0 : math.min(int(math.floor((l - preL) / size_)), rows - 1)
+        last = size_ == 0 ? 0 : math.min(int(math.floor((h - preL) / size_)), rows - 1)
+        for r = first to last
+            low_ = preL + r * size_
+            share = h == l ? 1.0 / (last - first + 1) : math.max(math.min(h, low_ + size_) - math.max(l, low_), 0) / (h - l)
+            array.set(filled, r, array.get(filled, r) + v * share)
+    // Rows that are equally full are common with few bars: the one nearest the middle counts.
+    most = array.max(filled) * (1 - 1e-9)
+    best = 0
+    away = float(rows)
+    for r = 0 to rows - 1
+        if array.get(filled, r) >= most and math.abs(r - (rows - 1) / 2.0) < away
+            best := r
+            away := math.abs(r - (rows - 1) / 2.0)
+    lo = best
+    hi = best
+    inside = array.get(filled, best)
+    goal = array.sum(filled) * areaPct / 100
+    for k = 1 to rows
+        if inside >= goal or lo == 0 and hi == rows - 1
+            break
+        above = hi < rows - 1 ? array.get(filled, hi + 1) : -1
+        below = lo > 0 ? array.get(filled, lo - 1) : -1
+        if above >= below * (1 - 1e-9)
+            hi += 1
+            inside += above
+        else
+            lo -= 1
+            inside += below
+    poc := preL + (best + 0.5) * size_
+    vah := preL + (hi + 1) * size_
+    val := preL + lo * size_
+if fresh
+    array.clear(hs)
+    array.clear(ls)
+    array.clear(vs)
+    curO := open
+array.push(hs, high)
+array.push(ls, low)
+array.push(vs, volume)
+ohlcAt = showOhlc ? display.all : display.none
+areaAt = showProfile ? display.all : display.none
+plot(curO, "Open", color = fresh ? na : #787b86, style = plot.style_linebr, display = ohlcAt)
+plot(preO, "Previous open", color = fresh ? na : color.new(#787b86, 40), style = plot.style_linebr, display = ohlcAt)
+plot(preH, "Previous high", color = fresh ? na : #26a69a, style = plot.style_linebr, display = ohlcAt)
+plot(preL, "Previous low", color = fresh ? na : #ef5350, style = plot.style_linebr, display = ohlcAt)
+plot(preC, "Previous close", color = fresh ? na : #2962ff, style = plot.style_linebr, display = ohlcAt)
+plot(poc, "Previous POC", color = fresh ? na : #ff9800, linewidth = 2, style = plot.style_linebr, display = areaAt)
+p1 = plot(vah, "Previous VAH", color = fresh ? na : #ab47bc, style = plot.style_linebr, display = areaAt)
+p2 = plot(val, "Previous VAL", color = fresh ? na : #ab47bc, style = plot.style_linebr, display = areaAt)
+fill(p1, p2, color = showProfile and not fresh ? color.new(#ab47bc, 94) : na, title = "Value area")
+var array<label> tags = array.new_label()
+tag(float y, string name, color c) =>
+    if not na(y)
+        array.push(tags, label.new(bar_index + 1, y, name, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.small))
+if barstate.islast and showLabels
+    for t in tags
+        label.delete(t)
+    array.clear(tags)
+    if showOhlc
+        tag(preH, "Prev high", #26a69a)
+        tag(preL, "Prev low", #ef5350)
+        tag(preC, "Prev close", #2962ff)
+    if showProfile
+        tag(poc, "Prev POC", #ff9800)
+        tag(vah, "Prev VAH", #ab47bc)
+        tag(val, "Prev VAL", #ab47bc)

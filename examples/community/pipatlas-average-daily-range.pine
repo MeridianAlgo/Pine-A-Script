@@ -1,0 +1,45 @@
+//@version=5
+// PipAtlas - Average Daily Range (ADR). MIT License, original PipAtlas code.
+// Education only, never financial advice. https://pipatlas.com
+indicator("PipAtlas Average Daily Range (ADR)", shorttitle = "PipAtlas ADR", overlay = true, max_labels_count = 10)
+
+len      = input.int(14, "ADR days", minval = 1, maxval = 100)
+showLv   = input.bool(true, "ADR levels (intraday charts)")
+showTb   = input.bool(true, "Info panel")
+alertPct = input.int(100, "Alert at % of ADR", minval = 1, maxval = 300)
+colU     = input.color(color.new(#2E8B57, 0), "Upper level colour")
+colD     = input.color(color.new(#CD5C5C, 0), "Lower level colour")
+
+// Average of (high - low) over the last `len` FINISHED daily candles.
+// [1] with lookahead_on uses completed days only, so the ADR never changes mid-day.
+adr = request.security(syminfo.tickerid, "D", ta.sma(high - low, len)[1], lookahead = barmerge.lookahead_on)
+
+// Today's running high and low, rebuilt from the chart's own bars.
+newDay = timeframe.change("D")
+var float dHi = na
+var float dLo = na
+if newDay or na(dHi)
+    dHi := high
+    dLo := low
+else
+    dHi := math.max(dHi, high)
+    dLo := math.min(dLo, low)
+
+pip   = syminfo.type == "forex" ? syminfo.mintick * 10 : syminfo.mintick
+rng   = dHi - dLo
+used  = adr > 0 ? rng / adr * 100 : na
+okLv  = showLv and timeframe.isintraday
+okTb  = showTb and (timeframe.isintraday or timeframe.isdaily)
+
+plot(okLv ? dLo + adr : na, "ADR upper level", colU, 1, plot.style_stepline)
+plot(okLv ? dHi - adr : na, "ADR lower level", colD, 1, plot.style_stepline)
+
+var table tb = table.new(position.top_right, 1, 3, bgcolor = color.new(color.gray, 85))
+if barstate.islast and okTb and not na(adr)
+    table.cell(tb, 0, 0, "ADR(" + str.tostring(len) + "): " + str.tostring(adr / pip, "#.0") + " pips", text_color = chart.fg_color, text_size = size.small)
+    table.cell(tb, 0, 1, "Today: " + str.tostring(rng / pip, "#.0") + " pips", text_color = chart.fg_color, text_size = size.small)
+    table.cell(tb, 0, 2, "Used: " + str.tostring(used, "#") + "%", text_color = chart.fg_color, text_size = size.small)
+
+thr = adr * alertPct / 100
+hit = okTb and rng >= thr and (newDay or rng[1] < thr)
+alertcondition(hit, "Today's range reached the ADR %", "{{ticker}} has reached the chosen share of its average daily range - an observation, not a signal")
