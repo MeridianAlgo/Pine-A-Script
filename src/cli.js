@@ -138,7 +138,8 @@ async function main() {
     if (options.review) {
       if (options.verbose) console.log('Reviewing generated code...');
       const report = await reviewGeneratedCode(output, {
-        executeImport: options.reviewImport
+        executeImport: options.reviewImport,
+        warnings: result.warnings
       });
       console.log(formatReviewReport(report));
       if (options.verbose) console.log('Review done.');

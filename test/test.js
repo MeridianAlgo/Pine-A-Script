@@ -19,7 +19,7 @@ const tests = [
   {
     name: 'SMA function call',
     input: `sma(close, 20)`,
-    check: (result) => result.success && result.code.includes('pinescript.sma')
+    check: (result) => result.success && result.code.includes('ta.sma(')
   },
   {
     name: 'If statement',
@@ -32,7 +32,7 @@ else
   {
     name: 'Plot function',
     input: `plot(close, title="Close")`,
-    check: (result) => result.success && result.code.includes('pinescript.plot')
+    check: (result) => result.success && result.code.includes('$.plot(')
   },
   {
     name: 'Binary expression',
@@ -42,7 +42,7 @@ else
   {
     name: 'Study declaration',
     input: `study("My Indicator", overlay=true)`,
-    check: (result) => result.success && result.code.includes('Study')
+    check: (result) => result.success && result.code.includes('$.declare("indicator"')
   },
   {
     name: 'Array literal',
@@ -52,7 +52,7 @@ else
   {
     name: 'Function call with multiple args',
     input: `ta.rsi(close, 14)`,
-    check: (result) => result.success && result.code.includes('pinescript.rsi')
+    check: (result) => result.success && result.code.includes('ta.rsi(')
   },
   {
     name: 'Complete SMA crossover script',
@@ -61,7 +61,7 @@ fast = sma(close, 10)
 slow = sma(close, 20)
 plot(fast, color=color.blue)
 plot(slow, color=color.red)`,
-    check: (result) => result.success && result.code.includes('pinescript.sma')
+    check: (result) => result.success && result.code.includes('ta.sma(')
   }
 ];
 

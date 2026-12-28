@@ -221,7 +221,8 @@ function convert() {
     status.innerHTML = `<span class="label">Converted with a syntax issue</span><ul><li>${escapeHtml(syntaxErr)}</li></ul>`;
   } else {
     status.className = 'status show ok';
-    status.innerHTML = `<span class="label">Converted</span> — output parses cleanly. Use the buttons above to copy or download.`;
+    const warnings = result.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('');
+    status.innerHTML = `<span class="label">Converted</span> — output parses cleanly. Use the buttons above to copy or download.${warnings ? `<ul>${warnings}</ul>` : ''}`;
   }
 }
 

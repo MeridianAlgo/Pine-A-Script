@@ -1,2239 +1,1992 @@
-// Auto-generated JavaScript from PineScript source
+// Generated from PineScript by Pine-A-Script. Do not edit; re-run the converter.
 
-// Do not edit by hand -- re-run the converter instead
+function createRuntime() {
+  const $ = { bar: 0, bars: null, out: null, options: {}, mintick: 0.01 };
 
+  const isNa = (v) => v === null || v === undefined || v !== v;
+  $.na = isNa;
+  $.nz = (v, replacement = 0) => (isNa(v) ? replacement : v);
+  $.ne = (a, b) => a !== b && a === a && b === b;
+  $.bool = (v) => !isNa(v) && Boolean(v);
+  $.tuple = (v) => (Array.isArray(v) ? v : []);
+  $.loopStep = (from, to, by) => (to >= from ? 1 : -1) * (Math.abs(by) || 1);
+  $.iterate = (c) => (c?.__kind === 'matrix' ? c.d : c);
+  $.entries = (c) => (c instanceof Map ? c.entries() : $.iterate(c).entries());
 
-// All the built-in PineScript functions that scripts depend on at runtime
+  // --- History and call-site state ------------------------------------------
 
-const pinescript = {
+  // One value per bar; bars without a write carry the previous value forward.
+  class History {
+    constructor() { this.data = []; }
+    set(value) {
+      const data = this.data;
+      if (data.length > $.bar) {
+        data[$.bar] = value;
+      } else {
+        const last = data.length ? data[data.length - 1] : NaN;
+        while (data.length < $.bar) data.push(last);
+        data.push(value);
+      }
+      return value;
+    }
+    at(bar) {
+      if (!(bar >= 0)) return NaN;
+      const data = this.data;
+      if (bar < data.length) return data[bar];
+      return data.length ? data[data.length - 1] : NaN;
+    }
+    // `x[n]`, where `current` is the variable's value right now.
+    past(current, n) {
+      return n === 0 ? current : this.at($.bar - n);
+    }
+  }
 
-  __scalar: function(v) {
-    if (v === null || v === undefined) return v;
-    if (typeof v === 'object' && typeof v.valueOf === 'function') {
-      const s = v.valueOf();
-      if (typeof s === 'number' || typeof s === 'boolean' || s === null) return s;
+  // A `var` variable: persists across bars and keeps its own history.
+  class Cell extends History {
+    constructor() { super(); this.v = NaN; this.ready = false; }
+    set(value) {
+      this.v = value;
+      this.ready = true;
+      return super.set(value);
+    }
+  }
+
+  // State for one instance of a function body. Each call site in the source gets
+  // its own child, so two calls to the same function never share history.
+  class Context {
+    constructor(path = '') { this.path = path; this.slots = []; }
+    // `key` identifies a call site, and matches across instances of a script.
+    state(id) { return this.slots[id] ?? (this.slots[id] = { key: `${this.path}.${id}` }); }
+    hist(id) { return this.slots[id] ?? (this.slots[id] = new History()); }
+    cell(id) { return this.slots[id] ?? (this.slots[id] = new Cell()); }
+    child(id) { return this.slots[id] ?? (this.slots[id] = new Context(`${this.path}.${id}`)); }
+    // `expr[n]` for an arbitrary expression.
+    past(id, value, n) {
+      const h = this.hist(id);
+      h.set(value);
+      return h.past(value, n);
+    }
+  }
+
+  // `close[n]` and friends.
+  $.series = (name, n) => {
+    const i = $.bar - n;
+    return i >= 0 && i <= $.bar ? $.bars[name][i] : NaN;
+  };
+
+  // --- Indicator building blocks --------------------------------------------
+
+  // Per-bar buffer of an indicator's input. A second call on the same bar (a
+  // loop) replaces that bar's value instead of adding one.
+  const push = (s, key, value) => {
+    const b = s[key] ?? (s[key] = { bar: -1, data: [] });
+    if (b.bar === $.bar) b.data[b.data.length - 1] = value;
+    else { b.data.push(value); b.bar = $.bar; }
+    return b.data;
+  };
+  const back = (data, n) => (n >= 0 && n < data.length ? data[data.length - 1 - n] : NaN);
+
+  // The last `length` non-na values, oldest first, or null if not available yet.
+  const window_ = (data, length) => {
+    if (!(length >= 1)) return null;
+    const out = [];
+    for (let i = data.length - 1; i >= 0 && out.length < length; i--) {
+      if (!isNa(data[i])) out.push(+data[i]);
+    }
+    return out.length < Math.floor(length) ? null : out.reverse();
+  };
+  const take = (s, src, length, key = 'w') => window_(push(s, key, src), length);
+  const total = (w) => { let t = 0; for (const v of w) t += v; return t; };
+  const mean = (w) => total(w) / w.length;
+  const sub = (s, key) => s[key] ?? (s[key] = {});
+
+  // Recursive filters: `compute` receives the previous bar's result.
+  const recur = (s, compute) => {
+    if (s.bar !== $.bar) { s.prev = s.cur === undefined ? NaN : s.cur; s.bar = $.bar; }
+    return (s.cur = compute(s.prev));
+  };
+
+  const variance = (w, biased = true) => {
+    const m = mean(w);
+    let t = 0;
+    for (const v of w) t += (v - m) * (v - m);
+    return t / (w.length - (biased ? 0 : 1));
+  };
+  const sorted = (w) => [...w].sort((a, b) => a - b);
+  const interpolate = (s, pct) => {
+    // Pine's percentile_linear_interpolation positions.
+    const pos = Math.min(Math.max((pct / 100) * s.length - 0.5, 0), s.length - 1);
+    const lo = Math.floor(pos);
+    return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (pos - lo);
+  };
+
+  // --- ta.* (first argument is always the call site's state) -----------------
+
+  const ta = {};
+  ta.sma = (s, src, len) => { const w = take(s, src, len); return w ? mean(w) : NaN; };
+  ta.ema = (s, src, len) => {
+    const alpha = 2 / (len + 1);
+    return recur(s, (prev) => (isNa(src) ? prev : isNa(prev) ? +src : alpha * src + (1 - alpha) * prev));
+  };
+  ta.rma = (s, src, len) => {
+    const w = take(s, src, len);
+    return recur(s, (prev) => {
+      if (isNa(prev)) return w ? mean(w) : NaN;
+      return isNa(src) ? prev : (prev * (len - 1) + src) / len;
+    });
+  };
+  ta.wma = (s, src, len) => {
+    const w = take(s, src, len);
+    if (!w) return NaN;
+    let num = 0;
+    for (let i = 0; i < w.length; i++) num += w[i] * (i + 1);
+    return num / ((w.length * (w.length + 1)) / 2);
+  };
+  ta.vwma = (s, src, len) => ta.sma(sub(s, 'a'), src * $.volume, len) / ta.sma(sub(s, 'b'), $.volume, len);
+  ta.swma = (s, src) => {
+    const d = push(s, 'w', src);
+    return (back(d, 3) + 2 * back(d, 2) + 2 * back(d, 1) + back(d, 0)) / 6;
+  };
+  ta.hma = (s, src, len) => {
+    const raw = 2 * ta.wma(sub(s, 'h'), src, Math.floor(len / 2)) - ta.wma(sub(s, 'f'), src, len);
+    return ta.wma(sub(s, 'o'), raw, Math.floor(Math.sqrt(len)));
+  };
+  ta.alma = (s, src, len, offset = 0.85, sigma = 6, floor = false) => {
+    const w = take(s, src, len);
+    if (!w) return NaN;
+    let m = offset * (len - 1);
+    if (floor) m = Math.floor(m);
+    const d = len / sigma;
+    let norm = 0;
+    let acc = 0;
+    for (let i = 0; i < w.length; i++) {
+      const weight = Math.exp(-((i - m) ** 2) / (2 * d * d));
+      norm += weight;
+      acc += weight * w[i];
+    }
+    return acc / norm;
+  };
+  ta.linreg = (s, src, len, offset = 0) => {
+    const w = take(s, src, len);
+    if (!w) return NaN;
+    const n = w.length;
+    let sx = 0, sy = 0, sxy = 0, sxx = 0;
+    for (let i = 0; i < n; i++) { sx += i; sy += w[i]; sxy += i * w[i]; sxx += i * i; }
+    const slope = n === 1 ? 0 : (n * sxy - sx * sy) / (n * sxx - sx * sx);
+    return (sy - slope * sx) / n + slope * (n - 1 - offset);
+  };
+
+  ta.variance = (s, src, len, biased = true) => { const w = take(s, src, len); return w ? variance(w, biased) : NaN; };
+  ta.stdev = (s, src, len, biased = true) => Math.sqrt(ta.variance(s, src, len, biased));
+  ta.dev = (s, src, len) => {
+    const w = take(s, src, len);
+    if (!w) return NaN;
+    const m = mean(w);
+    return mean(w.map((v) => Math.abs(v - m)));
+  };
+  ta.median = (s, src, len) => {
+    const w = take(s, src, len);
+    if (!w) return NaN;
+    const o = sorted(w);
+    const mid = o.length >> 1;
+    return o.length % 2 ? o[mid] : (o[mid - 1] + o[mid]) / 2;
+  };
+  ta.mode = (s, src, len) => {
+    const w = take(s, src, len);
+    if (!w) return NaN;
+    let best = NaN;
+    let count = 0;
+    for (const v of sorted(w)) {
+      const c = w.filter((x) => x === v).length;
+      if (c > count) { best = v; count = c; }
+    }
+    return best;
+  };
+  ta.range = (s, src, len) => { const w = take(s, src, len); return w ? Math.max(...w) - Math.min(...w) : NaN; };
+  ta.percentrank = (s, src, len) => {
+    const d = push(s, 'w', src);
+    if (d.length <= len) return NaN;
+    let count = 0;
+    for (let i = 1; i <= len; i++) if (back(d, i) <= src) count++;
+    return (count / len) * 100;
+  };
+  ta.percentile_nearest_rank = (s, src, len, pct) => {
+    const w = take(s, src, len);
+    return w ? sorted(w)[Math.max(Math.ceil((pct / 100) * w.length) - 1, 0)] : NaN;
+  };
+  ta.percentile_linear_interpolation = (s, src, len, pct) => {
+    const w = take(s, src, len);
+    return w ? interpolate(sorted(w), pct) : NaN;
+  };
+  ta.correlation = (s, a, b, len) => {
+    const x = push(s, 'x', a);
+    const y = push(s, 'y', b);
+    if (x.length < len) return NaN;
+    const wx = x.slice(-len);
+    const wy = y.slice(-len);
+    const mx = mean(wx);
+    const my = mean(wy);
+    let num = 0, dx = 0, dy = 0;
+    for (let i = 0; i < wx.length; i++) {
+      num += (wx[i] - mx) * (wy[i] - my);
+      dx += (wx[i] - mx) ** 2;
+      dy += (wy[i] - my) ** 2;
+    }
+    return num / Math.sqrt(dx * dy);
+  };
+
+  // highest(source, length) / highest(length)
+  const extreme = (s, args, defaultSeries, better) => {
+    const [src = $[defaultSeries], len] = args.length === 1 ? [undefined, args[0]] : args;
+    const d = push(s, 'w', src);
+    if (!(len >= 1) || d.length < len) return { value: NaN, offset: NaN };
+    let value = NaN;
+    let offset = 0;
+    for (let i = 0; i < len; i++) {
+      const v = back(d, i);
+      if (!isNa(v) && (isNa(value) || better(v, value))) { value = +v; offset = i; }
+    }
+    return { value, offset: offset === 0 ? 0 : -offset };
+  };
+  ta.highest = (s, ...args) => extreme(s, args, 'high', (a, b) => a > b).value;
+  ta.lowest = (s, ...args) => extreme(s, args, 'low', (a, b) => a < b).value;
+  ta.highestbars = (s, ...args) => extreme(s, args, 'high', (a, b) => a > b).offset;
+  ta.lowestbars = (s, ...args) => extreme(s, args, 'low', (a, b) => a < b).offset;
+  ta.max = (s, src) => recur(s, (prev) => (isNa(prev) ? +src : isNa(src) ? prev : Math.max(prev, src)));
+  ta.min = (s, src) => recur(s, (prev) => (isNa(prev) ? +src : isNa(src) ? prev : Math.min(prev, src)));
+
+  ta.change = (s, src, len = 1) => {
+    const d = push(s, 'w', src);
+    const old = back(d, len);
+    if (typeof src === 'boolean') return d.length > len && old !== src;
+    return src - old;
+  };
+  ta.mom = (s, src, len) => src - back(push(s, 'w', src), len);
+  ta.roc = (s, src, len) => { const old = back(push(s, 'w', src), len); return (100 * (src - old)) / old; };
+  ta.rising = (s, src, len) => {
+    const d = push(s, 'w', src);
+    if (d.length <= len) return false;
+    for (let i = 1; i <= len; i++) if (!(src > back(d, i))) return false;
+    return true;
+  };
+  ta.falling = (s, src, len) => {
+    const d = push(s, 'w', src);
+    if (d.length <= len) return false;
+    for (let i = 1; i <= len; i++) if (!(src < back(d, i))) return false;
+    return true;
+  };
+
+  const pair = (s, a, b) => {
+    const x = push(s, 'x', a);
+    const y = push(s, 'y', b);
+    return { up: a > b && back(x, 1) <= back(y, 1), down: a < b && back(x, 1) >= back(y, 1) };
+  };
+  ta.crossover = (s, a, b) => pair(s, a, b).up;
+  ta.crossunder = (s, a, b) => pair(s, a, b).down;
+  ta.cross = (s, a, b) => { const p = pair(s, a, b); return p.up || p.down; };
+
+  ta.cum = (s, src) => recur(s, (prev) => $.nz(prev) + $.nz(+src));
+  ta.barssince = (s, cond) => recur(s, (prev) => (cond && !isNa(cond) ? 0 : prev + 1));
+  ta.valuewhen = (s, cond, src, occurrence) => {
+    const hits = s.hits ?? (s.hits = []);
+    if (hits.length && hits[hits.length - 1].bar === $.bar) hits.pop();
+    if (cond && !isNa(cond)) hits.push({ bar: $.bar, value: src });
+    const hit = hits[hits.length - 1 - occurrence];
+    return hit ? hit.value : NaN;
+  };
+
+  ta.tr = (s, handleNa = false) => {
+    const prevClose = $.series('close', 1);
+    if (isNa(prevClose)) return handleNa ? $.high - $.low : NaN;
+    return Math.max($.high - $.low, Math.abs($.high - prevClose), Math.abs($.low - prevClose));
+  };
+  ta.atr = (s, len) => ta.rma(s, ta.tr(null, true), len);
+
+  ta.rsi = (s, src, len) => {
+    const change = src - back(push(s, 'src', src), 1);
+    const up = ta.rma(sub(s, 'u'), Math.max(change, 0), len);
+    const down = ta.rma(sub(s, 'd'), Math.max(-change, 0), len);
+    if (isNa(up) || isNa(down)) return NaN;
+    return down === 0 ? 100 : up === 0 ? 0 : 100 - 100 / (1 + up / down);
+  };
+  ta.macd = (s, src, fast, slow, signal) => {
+    const line = ta.ema(sub(s, 'f'), src, fast) - ta.ema(sub(s, 's'), src, slow);
+    const sig = ta.ema(sub(s, 'g'), line, signal);
+    return [line, sig, line - sig];
+  };
+  ta.bb = (s, src, len, mult) => {
+    const basis = ta.sma(sub(s, 'm'), src, len);
+    const dev = mult * ta.stdev(sub(s, 'd'), src, len);
+    return [basis, basis + dev, basis - dev];
+  };
+  ta.bbw = (s, src, len, mult) => { const [m, u, l] = ta.bb(s, src, len, mult); return (u - l) / m; };
+  ta.kc = (s, src, len, mult, useTrueRange = true) => {
+    const basis = ta.ema(sub(s, 'm'), src, len);
+    const range = useTrueRange ? ta.tr(null, true) : $.high - $.low;
+    const dev = mult * ta.ema(sub(s, 'r'), range, len);
+    return [basis, basis + dev, basis - dev];
+  };
+  ta.kcw = (s, src, len, mult, useTrueRange = true) => {
+    const [m, u, l] = ta.kc(s, src, len, mult, useTrueRange);
+    return (u - l) / m;
+  };
+  ta.stoch = (s, src, high, low, len) => {
+    const hh = ta.highest(sub(s, 'h'), high, len);
+    const ll = ta.lowest(sub(s, 'l'), low, len);
+    return (100 * (src - ll)) / (hh - ll);
+  };
+  ta.wpr = (s, len) => {
+    const hh = ta.highest(sub(s, 'h'), $.high, len);
+    const ll = ta.lowest(sub(s, 'l'), $.low, len);
+    return (100 * ($.close - hh)) / (hh - ll);
+  };
+  ta.cci = (s, src, len) => (src - ta.sma(sub(s, 'm'), src, len)) / (0.015 * ta.dev(sub(s, 'd'), src, len));
+  ta.cmo = (s, src, len) => {
+    const change = src - back(push(s, 'src', src), 1);
+    const up = math.sum(sub(s, 'u'), Math.max(change, 0), len);
+    const down = math.sum(sub(s, 'd'), Math.max(-change, 0), len);
+    return (100 * (up - down)) / (up + down);
+  };
+  ta.cog = (s, src, len) => {
+    const w = take(s, src, len);
+    if (!w) return NaN;
+    let num = 0;
+    for (let i = 0; i < w.length; i++) num += w[w.length - 1 - i] * (i + 1);
+    return -num / total(w);
+  };
+  ta.mfi = (s, src, len) => {
+    const change = src - back(push(s, 'src', src), 1);
+    const up = math.sum(sub(s, 'u'), $.volume * (change <= 0 ? 0 : src), len);
+    const down = math.sum(sub(s, 'd'), $.volume * (change >= 0 ? 0 : src), len);
+    return 100 - 100 / (1 + up / down);
+  };
+  ta.tsi = (s, src, short, long) => {
+    const change = src - back(push(s, 'src', src), 1);
+    const num = ta.ema(sub(s, 'a'), ta.ema(sub(s, 'b'), change, long), short);
+    const den = ta.ema(sub(s, 'c'), ta.ema(sub(s, 'd'), Math.abs(change), long), short);
+    return num / den;
+  };
+  ta.dmi = (s, diLength, adxSmoothing) => {
+    const up = $.high - $.series('high', 1);
+    const down = $.series('low', 1) - $.low;
+    const plusDM = isNa(up) ? NaN : up > down && up > 0 ? up : 0;
+    const minusDM = isNa(down) ? NaN : down > up && down > 0 ? down : 0;
+    const range = ta.rma(sub(s, 't'), ta.tr(null, false), diLength);
+    const plus = $.fixnan(sub(s, 'fp'), (100 * ta.rma(sub(s, 'p'), plusDM, diLength)) / range);
+    const minus = $.fixnan(sub(s, 'fm'), (100 * ta.rma(sub(s, 'm'), minusDM, diLength)) / range);
+    const sum = plus + minus;
+    const adx = 100 * ta.rma(sub(s, 'x'), Math.abs(plus - minus) / (sum === 0 ? 1 : sum), adxSmoothing);
+    return [plus, minus, adx];
+  };
+  ta.supertrend = (s, factor, atrPeriod) => {
+    const atr = ta.atr(sub(s, 'atr'), atrPeriod);
+    const prevClose = $.series('close', 1);
+    const state = recur(sub(s, 'st'), (prev) => {
+      const p = isNa(prev) ? { upper: NaN, lower: NaN, atr: NaN, value: NaN } : prev;
+      let upper = $.hl2 + factor * atr;
+      let lower = $.hl2 - factor * atr;
+      lower = lower > $.nz(p.lower) || prevClose < $.nz(p.lower) ? lower : $.nz(p.lower);
+      upper = upper < $.nz(p.upper) || prevClose > $.nz(p.upper) ? upper : $.nz(p.upper);
+      let direction;
+      if (isNa(p.atr)) direction = 1;
+      else if (p.value === p.upper) direction = $.close > upper ? -1 : 1;
+      else direction = $.close < lower ? 1 : -1;
+      return { upper, lower, atr, direction, value: direction === -1 ? lower : upper };
+    });
+    return isNa(atr) ? [NaN, state.direction] : [state.value, state.direction];
+  };
+  ta.sar = (s, start, inc, max) => {
+    const state = recur(s, (prev) => {
+      if ($.bar === 0) return NaN;
+      const h1 = $.series('high', 1), l1 = $.series('low', 1);
+      if (isNa(prev)) {
+        const long = $.close > $.series('close', 1);
+        return { long, sar: long ? l1 : h1, ep: long ? $.high : $.low, af: start };
+      }
+      let { long, sar, ep, af } = prev;
+      sar += af * (ep - sar);
+      const h2 = $.nz($.series('high', 2), h1), l2 = $.nz($.series('low', 2), l1);
+      sar = long ? Math.min(sar, l1, l2) : Math.max(sar, h1, h2);
+      if (long ? $.low < sar : $.high > sar) {
+        return { long: !long, sar: ep, ep: long ? $.low : $.high, af: start };
+      }
+      if (long ? $.high > ep : $.low < ep) {
+        ep = long ? $.high : $.low;
+        af = Math.min(af + inc, max);
+      }
+      return { long, sar, ep, af };
+    });
+    return isNa(state) ? NaN : state.sar;
+  };
+
+  // pivothigh(left, right) / pivothigh(source, left, right)
+  const pivot = (s, args, defaultSeries, beats) => {
+    const [src = $[defaultSeries], left, right] = args.length === 2 ? [undefined, ...args] : args;
+    const d = push(s, 'w', src);
+    if (d.length < left + right + 1) return NaN;
+    const v = back(d, right);
+    if (isNa(v)) return NaN;
+    for (let i = 0; i <= left + right; i++) {
+      if (i === right) continue;
+      const other = back(d, i);
+      // Ties are allowed on the left only, so a flat top reports one pivot.
+      if (i < right ? !beats(v, other) : beats(other, v)) return NaN;
     }
     return v;
-  },
-  series: function(id, value) {
-    const rt = this.__rt || (this.__rt = {});
-    const store = rt.series || (rt.series = {});
-    let buf = store[id];
-    if (!buf) buf = store[id] = [];
-    buf[this.__bar | 0] = this.__scalar(value);
-    return buf;
-  },
-  hist: function(id, value, n) {
-    const buf = this.series(id, value);
-    const idx = (this.__bar | 0) - (n | 0);
-    return idx >= 0 && idx < buf.length ? buf[idx] : null;
-  },
-  time: function(timeframe, session) {
-    const t = globalThis.time;
-    if (t && typeof t.valueOf === 'function') return t.valueOf();
-    return Array.isArray(t) ? t[t.length - 1] : t;
-  },
-  sign: function(x) {
-    if (x === null || x === undefined || (typeof x === 'number' && isNaN(x))) return null;
-    return Math.sign(Number(x));
-  },
-  unpack: function(value, count) {
-    if (Array.isArray(value)) return value;
-    if (value != null && typeof value[Symbol.iterator] === 'function') return Array.from(value);
-    return new Array(count || 0).fill(null);
-  },
-  __decArr: function(arr) {
-    if (!Array.isArray(arr) || arr.__pineDecorated) return arr;
-    const self = this;
-    const def = (name, fn) => Object.defineProperty(arr, name, { value: fn, writable: true, configurable: true });
-    Object.defineProperty(arr, '__pineDecorated', { value: true, configurable: true });
-    def('get', (i) => (arr[i] === undefined ? null : arr[i]));
-    def('set', (i, v) => { arr[i] = v; return v; });
-    def('size', () => arr.length);
-    def('clear', () => { arr.length = 0; });
-    def('insert', (i, v) => { arr.splice(i, 0, v); });
-    def('remove', (i) => arr.splice(i, 1)[0]);
-    def('contains', (v) => arr.includes(v));
-    def('indexof', (v) => arr.indexOf(v));
-    def('lastindexof', (v) => arr.lastIndexOf(v));
-    def('first', () => (arr.length ? arr[0] : null));
-    def('last', () => (arr.length ? arr[arr.length - 1] : null));
-    def('sum', () => arr.reduce((a, b) => a + b, 0));
-    def('avg', () => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0));
-    def('min', () => (arr.length ? Math.min(...arr) : null));
-    def('max', () => (arr.length ? Math.max(...arr) : null));
-    def('range', () => (arr.length ? Math.max(...arr) - Math.min(...arr) : null));
-    // Statistical methods that route to the array.* built-ins (these names are not
-    // native to JS arrays, so attaching them here is safe from recursion).
-    def('median', () => self.arrayMedian(arr));
-    def('mode', () => self.arrayMode(arr));
-    def('stdev', () => self.arrayStdev(arr));
-    def('variance', () => self.arrayVariance(arr));
-    def('covariance', (other) => self.arrayCovariance(arr, other));
-    def('percentile_linear_interpolation', (p) => self.arrayPercentileLinearInterpolation(arr, p));
-    def('percentile_nearest_rank', (p) => self.arrayPercentileNearestRank(arr, p));
-    def('abs', () => self.__decArr(self.arrayAbs(arr)));
-    def('binary_search', (v) => self.arrayBinarySearch(arr, v));
-    // Pine's array.sort takes an order string, not a comparator. Use the native
-    // sort via .call so we don't recurse through this overridden method.
-    def('sort', (order) => { Array.prototype.sort.call(arr, (a, b) => (order === 'descending' ? b - a : a - b)); return arr; });
-    def('sort_indices', (order) => self.__decArr(arr.map((_, i) => i).sort((a, b) => (order === 'descending' ? arr[b] - arr[a] : arr[a] - arr[b]))));
-    // join/slice/reverse/concat/includes/fill already exist natively on Array with
-    // compatible semantics, so we deliberately leave them to the native methods.
-    return arr;
-  },
-  __decMap: function(m) {
-    if (!(m instanceof Map) || m.__pineDecorated) return m;
-    const def = (name, fn) => Object.defineProperty(m, name, { value: fn, writable: true, configurable: true });
-    Object.defineProperty(m, '__pineDecorated', { value: true, configurable: true });
-    def('put', (k, v) => { m.set(k, v); return v; });
-    def('contains', (k) => m.has(k));
-    def('remove', (k) => m.delete(k));
-    def('keys', () => Array.from(Map.prototype.keys.call(m)));
-    def('values', () => Array.from(Map.prototype.values.call(m)));
-    def('size_', () => m.size);
-    return m;
-  },
-  __decMatrix: function(m) {
-    if (!m || typeof m !== 'object' || m.__pineDecorated) return m;
-    const self = this;
-    const def = (name, fn) => Object.defineProperty(m, name, { value: fn, writable: true, configurable: true });
-    Object.defineProperty(m, '__pineDecorated', { value: true, configurable: true });
-    def('get', (r, c) => self.matrixGet(m, r, c));
-    def('set', (r, c, v) => self.matrixSet(m, r, c, v));
-    def('rows_', () => m.rows);
-    def('columns', () => m.cols);
-    def('fill', (v) => self.matrixFill(m, v));
-    return m;
-  },
-  __decDraw: function(obj) {
-    if (!obj || typeof obj !== 'object') return obj;
-    const p = new Proxy(obj, {
-      get(t, k) {
-        if (k in t || typeof k === 'symbol') return t[k];
-        return function() { return p; };
-      },
+  };
+  ta.pivothigh = (s, ...args) => pivot(s, args, 'high', (a, b) => a > b);
+  ta.pivotlow = (s, ...args) => pivot(s, args, 'low', (a, b) => a < b);
+
+  ta.obv = (s) => ta.cum(s, Math.sign($.close - $.series('close', 1)) * $.volume);
+  ta.accdist = (s) => ta.cum(s, (($.close - $.low - ($.high - $.close)) / ($.high - $.low)) * $.volume);
+  ta.pvt = (s) => {
+    const prev = $.series('close', 1);
+    return ta.cum(s, (($.close - prev) / prev) * $.volume);
+  };
+  ta.vwap = (s, src = $.hlc3, anchor) => {
+    const day = Math.floor($.time / 86400000);
+    const reset = anchor === undefined ? s.day !== day : Boolean(anchor);
+    s.day = day;
+    const acc = recur(sub(s, 'a'), (prev) => {
+      const base = reset || isNa(prev) ? { pv: 0, v: 0 } : prev;
+      return { pv: base.pv + src * $.volume, v: base.v + $.volume };
     });
-    return p;
-  },
-  alertcondition: function(condition, ...rest) {
-    if (globalThis.__pineRuntime) {
-      globalThis.__pineRuntime.alerts.push({ condition, args: rest });
+    return acc.pv / acc.v;
+  };
+  $.ta = ta;
+
+  $.fixnan = (s, v) => recur(s, (prev) => (isNa(v) ? prev : v));
+
+  // --- math.* ---------------------------------------------------------------
+
+  const math = {
+    pi: Math.PI, e: Math.E, phi: 1.618033988749895, rphi: 0.618033988749895,
+    abs: Math.abs, ceil: Math.ceil, floor: Math.floor, sign: Math.sign, sqrt: Math.sqrt,
+    pow: Math.pow, exp: Math.exp, log: Math.log, log10: Math.log10, sin: Math.sin,
+    cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan,
+    max: (...v) => Math.max(...v),
+    min: (...v) => Math.min(...v),
+    avg: (...v) => total(v.map(Number)) / v.length,
+    todegrees: (r) => (r * 180) / Math.PI,
+    toradians: (d) => (d * Math.PI) / 180,
+    round: (v, precision) => {
+      if (precision === undefined) return Math.sign(v) * Math.round(Math.abs(v));
+      const f = 10 ** precision;
+      return (Math.sign(v) * Math.round(Math.abs(v) * f * (1 + Number.EPSILON))) / f;
+    },
+    round_to_mintick: (v) => +(Math.round(v / $.mintick) * $.mintick).toFixed(10),
+    random: (min = 0, max = 1) => min + Math.random() * (max - min),
+    sum: (s, src, len) => { const w = take(s, src, len, 'sum'); return w ? total(w) : NaN; },
+  };
+  $.math = math;
+
+  // --- Strings --------------------------------------------------------------
+
+  const formatNumber = (value, pattern) => {
+    if (isNa(value)) return 'NaN';
+    if (pattern === 'mintick') pattern = $.mintick >= 1 ? '#' : `#.${'0'.repeat(Math.round(-Math.log10($.mintick)))}`;
+    if (pattern === 'percent') pattern = '#.##%';
+    if (pattern === 'volume') {
+      const a = Math.abs(value);
+      const [div, suffix] = a >= 1e9 ? [1e9, 'B'] : a >= 1e6 ? [1e6, 'M'] : a >= 1e3 ? [1e3, 'K'] : [1, ''];
+      return `${+(value / div).toFixed(3)}${suffix}`;
     }
-    return null;
-  },
-  barcolor: function(color) { return null; },
-  plotchar: function(series, ...rest) {
-    const rt = globalThis.__pineRuntime;
-    if (!rt) return series;
-    const bar = rt.__barIndex | 0;
-    const ord = (rt.__shapeIdx = (rt.__shapeIdx | 0) + 1) - 1;
-    let key = 'char_' + ord;
-    for (const r of rest) {
-      if (typeof r === 'string') { key = r; break; }
-      if (r && typeof r === 'object' && r.title) { key = String(r.title); break; }
+    const m = /^([^#0,.]*)([#0,]*)(\.[#0]*)?(.*)$/.exec(pattern);
+    const [, prefix, intPart, decPart = '', suffix] = m;
+    const decimals = Math.max(decPart.length - 1, 0);
+    const required = (decPart.match(/0/g) || []).length;
+    let [whole, fraction = ''] = Math.abs(value).toFixed(decimals).split('.');
+    while (fraction.length > required && fraction.endsWith('0')) fraction = fraction.slice(0, -1);
+    whole = whole.padStart((intPart.match(/0/g) || []).length, '0');
+    if (intPart.includes(',')) whole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const negative = value < 0 && /[1-9]/.test(whole + fraction) ? '-' : '';
+    return `${negative}${prefix}${whole}${fraction ? `.${fraction}` : ''}${suffix}`;
+  };
+
+  const str = {
+    tostring: (v, format) => {
+      if (Array.isArray(v)) return `[${v.map((x) => str.tostring(x, format)).join(', ')}]`;
+      if (typeof v === 'number') return format === undefined ? (isNa(v) ? 'NaN' : String(+v.toFixed(10))) : formatNumber(v, format);
+      return isNa(v) ? 'NaN' : String(v);
+    },
+    format: (template, ...args) =>
+      String(template).replace(/\{(\d+)(?:,\s*(\w+))?(?:,\s*([^}]+))?\}/g, (match, i, type, pattern) => {
+        const v = args[+i];
+        if (v === undefined) return match;
+        if (type === 'number') {
+          const named = { integer: '#,###', currency: '$#,##0.00', percent: '#%' };
+          return formatNumber(type && pattern === 'percent' ? v * 100 : v, named[pattern] ?? pattern ?? '#.###');
+        }
+        if (type === 'date' || type === 'time') return str.format_time(v, pattern);
+        return typeof v === 'number' ? formatNumber(v, '#.###') : str.tostring(v);
+      }),
+    format_time: (t, format = "yyyy-MM-dd'T'HH:mm:ssZ", tz) => {
+      if (isNa(t)) return 'NaN';
+      const p = parts(t, tz);
+      const pad = (v, n = 2) => String(v).padStart(n, '0');
+      const map = {
+        yyyy: p.year, yy: pad(p.year % 100), MM: pad(p.month), M: p.month, dd: pad(p.day), d: p.day,
+        HH: pad(p.hour), H: p.hour, hh: pad(p.hour % 12 || 12), mm: pad(p.minute), ss: pad(p.second),
+        a: p.hour < 12 ? 'AM' : 'PM', Z: '+0000',
+      };
+      return format.replace(/'([^']*)'|yyyy|yy|MM|M|dd|d|HH|H|hh|mm|ss|a|Z/g, (m, quoted) => (quoted !== undefined ? quoted : map[m]));
+    },
+    length: (s) => (isNa(s) ? NaN : s.length),
+    contains: (s, t) => !isNa(s) && s.includes(t),
+    pos: (s, t) => { const i = isNa(s) ? -1 : s.indexOf(t); return i < 0 ? NaN : i; },
+    substring: (s, from, to) => (isNa(s) ? s : s.substring(from, to)),
+    upper: (s) => (isNa(s) ? s : s.toUpperCase()),
+    lower: (s) => (isNa(s) ? s : s.toLowerCase()),
+    split: (s, sep) => (isNa(s) ? [] : s.split(sep)),
+    startswith: (s, t) => !isNa(s) && s.startsWith(t),
+    endswith: (s, t) => !isNa(s) && s.endsWith(t),
+    replace: (s, target, replacement, occurrence = 0) => {
+      let i = -1;
+      for (let n = 0; n <= occurrence; n++) {
+        i = s.indexOf(target, i + 1);
+        if (i < 0) return s;
+      }
+      return s.slice(0, i) + replacement + s.slice(i + target.length);
+    },
+    replace_all: (s, target, replacement) => (isNa(s) ? s : s.split(target).join(replacement)),
+    tonumber: (s) => (isNa(s) || String(s).trim() === '' ? NaN : Number(s)),
+    trim: (s) => (isNa(s) ? '' : s.trim()),
+    repeat: (s, count, separator = '') => (isNa(s) ? s : Array(Math.max(count, 0)).fill(s).join(separator)),
+    match: (s, regex) => (isNa(s) ? '' : (s.match(new RegExp(regex)) || [''])[0]),
+  };
+  $.str = str;
+  $.string = str;
+
+  // --- Time -----------------------------------------------------------------
+
+  const formatters = new Map();
+  function parts(t, tz = $.syminfo.timezone) {
+    let shift = 0;
+    const offset = /^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$/.exec(tz);
+    if (offset) shift = (offset[1] === '-' ? -1 : 1) * (+offset[2] * 60 + +(offset[3] || 0)) * 60000;
+    if (offset || /^(Etc\/)?(UTC|GMT)$|^exchange$/i.test(tz)) {
+      const d = new Date(t + shift);
+      return {
+        year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
+        hour: d.getUTCHours(), minute: d.getUTCMinutes(), second: d.getUTCSeconds(), weekday: d.getUTCDay() + 1,
+      };
     }
-    let s = rt.plotshapes[key];
-    if (!s) s = rt.plotshapes[key] = { title: key, data: [] };
-    s.data[bar] = this.__scalar(series);
-    return series;
-  },
-  plotarrow: function(series, ...rest) {
-    const rt = globalThis.__pineRuntime;
-    if (!rt) return series;
-    const bar = rt.__barIndex | 0;
-    const ord = (rt.__plotIdx = (rt.__plotIdx | 0) + 1) - 1;
-    const key = 'arrow_' + ord;
-    let p = rt.plots[key];
-    if (!p) p = rt.plots[key] = { title: key, data: [] };
-    p.data[bar] = this.__scalar(series);
-    return series;
-  },
-  bgcolor: function(color, title, editable, showLast) {
-    return null;
-  },
-  fill: function(series1, series2, color, title, editable) {
-    return null;
-  },
-  hline: function(_price, _title, _opts) {
-    return null;
-  },
-  sma: function(series, length) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (!series || series.length < length) return null;
-    const slice = series.slice(-length);
-    return slice.reduce((a, b) => a + b, 0) / length;
-  },
-  ema: function(series, length) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (!series || series.length < 1) return null;
-    const alpha = 2 / (length + 1);
-    let result = series[0];
-    for (let i = 1; i < series.length; i++) {
-      result = alpha * series[i] + (1 - alpha) * result;
+    let fmt = formatters.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric',
+        hour: 'numeric', minute: 'numeric', second: 'numeric', weekday: 'short',
+      });
+      formatters.set(tz, fmt);
     }
-    return result;
-  },
-  wma: function(series, length) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (!series || series.length < length) return null;
-    let sum = 0;
-    let weightSum = 0;
-    const slice = series.slice(-length);
-    for (let i = 0; i < length; i++) {
-      const weight = length - i;
-      sum += slice[i] * weight;
-      weightSum += weight;
+    const p = {};
+    for (const { type, value } of fmt.formatToParts(t)) p[type] = value;
+    return {
+      year: +p.year, month: +p.month, day: +p.day, hour: +p.hour, minute: +p.minute, second: +p.second,
+      weekday: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) + 1,
+    };
+  }
+  const timeField = (name) => (t = $.time, tz) => (isNa(t) ? NaN : parts(t, tz)[name]);
+  $.year = timeField('year');
+  $.month = timeField('month');
+  $.dayofmonth = timeField('day');
+  $.hour = timeField('hour');
+  $.minute = timeField('minute');
+  $.second = timeField('second');
+  $.dayofweek = Object.assign(timeField('weekday'), {
+    sunday: 1, monday: 2, tuesday: 3, wednesday: 4, thursday: 5, friday: 6, saturday: 7,
+  });
+  $.weekofyear = (t = $.time, tz) => {
+    const p = parts(t, tz);
+    const d = new Date(Date.UTC(p.year, p.month - 1, p.day));
+    d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+    return Math.ceil(((d - Date.UTC(d.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7);
+  };
+  $.timestamp = (...args) => {
+    if (args.length === 1) return Date.parse(args[0]);
+    const tz = typeof args[0] === 'string' ? args.shift() : undefined;
+    const [y, mo, d, h = 0, mi = 0, s = 0] = args;
+    const utc = Date.UTC(y, mo - 1, d, h, mi, s);
+    const p = parts(utc, tz);
+    return utc - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - utc);
+  };
+
+  const seconds = (tf) => {
+    if (isNa(tf) || tf === '') return $.chartSeconds;
+    const m = /^(\d*)([SHDWM]?)$/.exec(String(tf).toUpperCase());
+    if (!m) return NaN;
+    const unit = { '': 60, S: 1, H: 3600, D: 86400, W: 604800, M: 2628003 }[m[2]];
+    return (m[1] ? +m[1] : 1) * unit;
+  };
+  // Index of the `tf` period that contains time `t`.
+  const bucket = (t, tf) => {
+    const unit = /[WM]$/.exec(String(tf).toUpperCase())?.[0];
+    const count = parseInt(tf, 10) || 1;
+    if (unit === 'M') {
+      const d = new Date(t);
+      return Math.floor((d.getUTCFullYear() * 12 + d.getUTCMonth()) / count);
     }
-    return sum / weightSum;
-  },
-  vwma: function(close, volume, length) {
-    if (!close || close.length < length) return null;
-    let sum = 0;
-    let volSum = 0;
-    for (let i = length - 1; i >= 0; i--) {
-      sum += close[close.length - 1 - i] * volume[volume.length - 1 - i];
-      volSum += volume[volume.length - 1 - i];
+    // 1970-01-01 was a Thursday; weeks start on Monday.
+    if (unit === 'W') return Math.floor((t + 3 * 86400000) / (seconds(tf) * 1000));
+    return Math.floor(t / (seconds(tf) * 1000));
+  };
+  const periodName = (s) => {
+    if (s < 60) return `${Math.max(Math.round(s), 1)}S`;
+    if (s < 86400) return String(Math.round(s / 60));
+    if (s < 604800) return `${Math.round(s / 86400)}D`.replace(/^1D$/, 'D');
+    if (s < 2419200) return `${Math.round(s / 604800)}W`.replace(/^1W$/, 'W');
+    return `${Math.round(s / 2628003)}M`.replace(/^1M$/, 'M');
+  };
+
+  $.timeframe = {
+    in_seconds: seconds,
+    from_seconds: periodName,
+    change: (tf) => $.bar > 0 && bucket($.time, tf) !== bucket($.bars.time[$.bar - 1], tf),
+  };
+
+  // Opening time of the `tf` bar containing the current bar, na outside `session`.
+  $.time_of = (tf, session, tz) => {
+    if (session) {
+      const [hours, days] = String(session).split(':');
+      const p = parts($.time, tz);
+      const now = p.hour * 60 + p.minute;
+      const inside = hours.split(',').some((range) => {
+        const m = /^(\d\d)(\d\d)-(\d\d)(\d\d)$/.exec(range);
+        if (!m) return true;
+        const from = +m[1] * 60 + +m[2];
+        const to = +m[3] * 60 + +m[4];
+        return from < to ? now >= from && now < to : now >= from || now < to;
+      });
+      if (!inside || (days && !days.includes(String(p.weekday)))) return NaN;
     }
-    return volSum > 0 ? sum / volSum : null;
-  },
-  rma: function(series, length) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (!series || series.length < 1) return null;
-    const alpha = 1 / length;
-    let result = series[0];
-    for (let i = 1; i < series.length; i++) {
-      result = alpha * series[i] + (1 - alpha) * result;
+    let i = $.bar;
+    while (i > 0 && !isNa(tf) && tf !== '' && bucket($.bars.time[i - 1], tf) === bucket($.time, tf)) i--;
+    return isNa(tf) || tf === '' ? $.time : $.bars.time[i];
+  };
+
+  // --- Colors ---------------------------------------------------------------
+
+  const hex = (v) => Math.round(Math.min(Math.max(v, 0), 255)).toString(16).padStart(2, '0').toUpperCase();
+  const channel = (c, i) => (isNa(c) ? NaN : parseInt(c.slice(1 + i * 2, 3 + i * 2) || 'FF', 16));
+  const rgb = (r, g, b, transp = 0) =>
+    `#${hex(r)}${hex(g)}${hex(b)}${transp > 0 ? hex(255 * (1 - $.nz(transp) / 100)) : ''}`;
+  const color = {
+    new: (c, transp = 0) => (isNa(c) ? c : rgb(channel(c, 0), channel(c, 1), channel(c, 2), transp)),
+    rgb,
+    r: (c) => channel(c, 0),
+    g: (c) => channel(c, 1),
+    b: (c) => channel(c, 2),
+    t: (c) => Math.round(100 - (channel(c, 3) / 255) * 100),
+    from_gradient: (value, low, high, from, to) => {
+      if (isNa(value)) return NaN;
+      const f = Math.min(Math.max((value - low) / (high - low || 1), 0), 1);
+      const mix = (i) => channel(from, i) + (channel(to, i) - channel(from, i)) * f;
+      return rgb(mix(0), mix(1), mix(2), 100 - (mix(3) / 255) * 100);
+    },
+    aqua: '#00BCD4', black: '#363A45', blue: '#2962FF', fuchsia: '#E040FB', gray: '#787B86',
+    green: '#4CAF50', lime: '#00E676', maroon: '#880E4F', navy: '#311B92', olive: '#808000',
+    orange: '#FF9800', purple: '#9C27B0', red: '#FF5252', silver: '#B2B5BE', teal: '#00897B',
+    white: '#FFFFFF', yellow: '#FFEB3B',
+  };
+  $.color = color;
+
+  // --- Inputs, plots, alerts ------------------------------------------------
+
+  const input = (defval, title) => {
+    const overrides = $.options.inputs ?? {};
+    return title !== undefined && overrides[title] !== undefined ? overrides[title] : defval;
+  };
+  for (const kind of ['int', 'float', 'bool', 'string', 'symbol', 'timeframe', 'session', 'color', 'price', 'time', 'text_area', 'enum']) {
+    input[kind] = input;
+  }
+  // The script passes the default source as this bar's value; an override names
+  // another built-in series such as "hl2".
+  input.source = (defval, title) => {
+    const name = ($.options.inputs ?? {})[title];
+    return typeof name === 'string' ? $[name] : defval;
+  };
+  $.input = input;
+
+  // One output series per plot call site, keyed by its title.
+  const outputFor = (bucketName, site, title, fallback, extra) => {
+    let key = $.plotKeys[`${bucketName}:${site}`];
+    if (key === undefined) {
+      const base = typeof title === 'string' && title ? title : fallback;
+      key = base;
+      for (let n = 2; $.out[bucketName][key]; n++) key = `${base}_${n}`;
+      $.plotKeys[`${bucketName}:${site}`] = key;
+      $.out[bucketName][key] = { title: key, data: [], ...extra };
     }
-    return result;
-  },
-  hma: function(series, length) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (!series || series.length < length) return null;
-    const halfLength = Math.floor(length / 2);
-    const wma1 = builtins.get('wma')(series, halfLength);
-    const wma2 = builtins.get('wma')(series, length);
-    const diff = wma2 - wma1;
-    return builtins.get('wma')([diff, diff], Math.floor(Math.sqrt(length)));
-  },
-  alma: function(series, length, offset = 0.85, sigma = 6) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (!series || series.length < length) return null;
-    const slice = series.slice(-length);
-    let sum = 0;
-    let weightSum = 0;
-    for (let i = 0; i < length; i++) {
-      const weight = Math.exp(-Math.pow(i - offset * (length - 1), 2) / (2 * Math.pow(sigma, 2)));
-      sum += slice[i] * weight;
-      weightSum += weight;
+    return $.out[bucketName][key];
+  };
+
+  $.plot = (site, series, title, color_, linewidth, style) => {
+    const out = outputFor('plots', site, title, 'plot', { color: color_, linewidth, style });
+    out.data[$.bar] = isNa(series) ? null : series;
+    return out;
+  };
+  const shape = (site, series, title, style, location, color_, offset, text) => {
+    const out = outputFor('plotshapes', site, title, 'shape', { style, location, color: color_, offset, text });
+    out.data[$.bar] = Boolean(series) && !isNa(series);
+    return out;
+  };
+  $.plotshape = shape;
+  $.plotchar = (site, series, title, char, location, color_, offset, text) =>
+    shape(site, series, title, char, location, color_, offset, text);
+  $.plotarrow = (site, series, title) => $.plot(site, series, title);
+  $.plotcandle = (site, open, high, low, close, title) => {
+    const out = outputFor('candles', site, title, 'candle', {});
+    out.data[$.bar] = { open, high, low, close };
+    return out;
+  };
+  $.plotbar = $.plotcandle;
+  $.bgcolor = (site, c, offset, editable, showLast, title) => {
+    outputFor('bgcolors', site, title, 'bgcolor', {}).data[$.bar] = isNa(c) ? null : c;
+  };
+  $.barcolor = (site, c, offset, editable, showLast, title) => {
+    outputFor('barcolors', site, title, 'barcolor', {}).data[$.bar] = isNa(c) ? null : c;
+  };
+  $.hline = (site, price, title, color_) => {
+    const out = outputFor('hlines', site, title, 'hline', { color: color_ });
+    out.price = price;
+    return out;
+  };
+  $.fill = () => {};
+  $.alert = Object.assign((message) => { $.out.alerts.push({ bar: $.bar, message }); }, {
+    freq_all: 'all', freq_once_per_bar: 'once_per_bar', freq_once_per_bar_close: 'once_per_bar_close',
+  });
+  $.alertcondition = (condition, title, message) => {
+    if (condition && !isNa(condition)) $.out.alerts.push({ bar: $.bar, title, message });
+  };
+
+  const log = (level) => (message, ...args) => {
+    $.out.logs.push({ bar: $.bar, level, message: args.length ? str.format(message, ...args) : message });
+  };
+  $.log = { info: log('info'), warning: log('warning'), error: log('error') };
+  $.runtime = {
+    error: (message) => { throw new Error(`runtime.error: ${message}`); },
+  };
+
+  // --- Higher-timeframe data ------------------------------------------------
+
+  const COLUMNS = ['open', 'high', 'low', 'close', 'volume', 'time', 'hl2', 'hlc3', 'ohlc4', 'hlcc4', 'time_close'];
+  $.setBar = (i) => {
+    $.bar = i;
+    for (const name of COLUMNS) $[name] = $.bars[name][i];
+    $.bar_index = i;
+    const last = i === $.last_bar_index;
+    $.barstate = {
+      isfirst: i === 0, islast: last, ishistory: true, isrealtime: false,
+      isconfirmed: true, isnew: true, islastconfirmedhistory: last,
+    };
+  };
+
+  const derive = (bars, i) => {
+    const o = bars.open[i], h = bars.high[i], l = bars.low[i], c = bars.close[i];
+    bars.hl2[i] = (h + l) / 2;
+    bars.hlc3[i] = (h + l + c) / 3;
+    bars.ohlc4[i] = (o + h + l + c) / 4;
+    bars.hlcc4[i] = (h + l + c + c) / 4;
+  };
+
+  // request.security: evaluate `expression` on bars resampled to `tf`, with its
+  // own indicator state. Without lookahead, a higher-timeframe value appears on
+  // the chart bar that completes it.
+  // Expressions that read script variables can only be evaluated on another
+  // timeframe by running the whole script there. `$.script` builds an isolated
+  // instance; its `capture` option records every request it evaluates directly.
+  const runOn = (tf, bars) => {
+    let captured = $.timeframeRuns.get(tf);
+    if (!captured) {
+      captured = new Map();
+      const other = $.script();
+      other.$.run(other.main, bars, { ...$.options, timeframe: tf, capture: captured });
+      $.timeframeRuns.set(tf, captured);
     }
-    return weightSum > 0 ? sum / weightSum : null;
-  },
-  swma: function(series) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (series.length < 4) return null;
-    const s = series.slice(-4);
-    return (s[0] * 1 + s[1] * 2 + s[2] * 2 + s[3] * 1) / 6;
-  },
-  atr: function(high, low, close, length = 14) {
-    if (!Array.isArray(high) || !Array.isArray(low) || !Array.isArray(close)) return null;
-    if (high.length < length + 1 || low.length < length + 1 || close.length < length + 1) return null;
-    let sum = 0;
-    for (let i = 1; i <= length; i++) {
-      const prevClose = close[close.length - i - 1];
-      const tr = Math.max(
-        high[high.length - i] - low[low.length - i],
-        Math.abs(high[high.length - i] - prevClose),
-        Math.abs(low[low.length - i] - prevClose)
-      );
-      sum += tr;
+    return captured;
+  };
+  const copy = (value) => (Array.isArray(value) ? [...value] : value);
+
+  $.security = (s, symbol, tf, expression, gaps, lookahead, usesVariables) => {
+    if (symbol !== $.syminfo.tickerid && symbol !== $.syminfo.ticker && symbol !== '') {
+      $.warn(`request.security: no data for symbol "${symbol}"; returning na`);
+      const shape_ = expression(s.ctx ?? (s.ctx = new Context()));
+      return Array.isArray(shape_) ? shape_.map(() => NaN) : NaN;
     }
-    return sum / length;
-  },
-  bb: function(source, length, mult = 2) {
-    if (!source || source.length < length) return null;
-    const sma = builtins.get('sma')(source, length);
-    const slice = source.slice(-length);
-    const variance = slice.reduce((sum, val) => sum + Math.pow(val - sma, 2), 0) / length;
-    const stdDev = Math.sqrt(variance);
-    return { middle: sma, upper: sma + mult * stdDev, lower: sma - mult * stdDev };
-  },
-  kc: function(high, low, close, length = 20, mult = 2) {
-    if (!high || high.length < length) return null;
-    const typicalPrice = high.map((h, i) => (h + low[i] + close[i]) / 3);
-    const sma = builtins.get('sma')(typicalPrice, length);
-    const atr = builtins.get('atr')(high, low, close, length);
-    return { middle: sma, upper: sma + mult * atr, lower: sma - mult * atr };
-  },
-  supertrend: function(factor, atrPeriod, high, low, close) {
-    if (!Array.isArray(high) || !Array.isArray(low) || !Array.isArray(close)) return [null, null];
-    if (high.length < atrPeriod + 1) return [null, null];
-    const atrVal = builtins.get('atr')(high, low, close, atrPeriod);
-    if (atrVal === null) return [null, null];
-    const lastIdx = close.length - 1;
-    const hl2 = (high[lastIdx] + low[lastIdx]) / 2;
-    const upperBand = hl2 + factor * atrVal;
-    const lowerBand = hl2 - factor * atrVal;
-    // Determine direction: 1 means downtrend (price below band), -1 means uptrend
-    const direction = close[lastIdx] > upperBand ? -1 : close[lastIdx] < lowerBand ? 1 : -1;
-    const supertrendValue = direction === -1 ? lowerBand : upperBand;
-    return [supertrendValue, direction];
-  },
-  ta_supertrend: function(factor, atrPeriod) {
-    const H = globalThis.high;
-    const L = globalThis.low;
-    const C = globalThis.close;
-    return builtins.get('supertrend')(factor, atrPeriod, H, L, C);
-  },
-  dmi: function(diLength, adxSmoothing, high, low, close) {
-    if (!Array.isArray(high) || !Array.isArray(low) || !Array.isArray(close)) return { plusDI: null, minusDI: null, adx: null };
-    if (high.length < diLength + 1) return { plusDI: null, minusDI: null, adx: null };
-    let plusDMSum = 0, minusDMSum = 0, trSum = 0;
-    for (let i = 1; i <= diLength; i++) {
-      const idx = high.length - 1 - diLength + i;
-      const upMove = high[idx] - high[idx - 1];
-      const downMove = low[idx - 1] - low[idx];
-      plusDMSum += (upMove > downMove && upMove > 0) ? upMove : 0;
-      minusDMSum += (downMove > upMove && downMove > 0) ? downMove : 0;
-      const tr = Math.max(
-        high[idx] - low[idx],
-        Math.abs(high[idx] - close[idx - 1]),
-        Math.abs(low[idx] - close[idx - 1])
-      );
-      trSum += tr;
-    }
-    const plusDI = trSum > 0 ? (plusDMSum / trSum) * 100 : 0;
-    const minusDI = trSum > 0 ? (minusDMSum / trSum) * 100 : 0;
-    const diSum = plusDI + minusDI;
-    const dx = diSum > 0 ? Math.abs(plusDI - minusDI) / diSum * 100 : 0;
-    return { plusDI, minusDI, adx: dx };
-  },
-  adx: function(diLength, adxSmoothing, high, low, close) {
-    const result = builtins.get('dmi')(diLength, adxSmoothing, high, low, close);
-    return result ? result.adx : null;
-  },
-  rsi: function(close, length = 14) {
-    if (close === null || close === undefined) return null;
-    if (!Array.isArray(close)) close = [close];
-    if (!close || close.length < length + 1) return null;
-    let gains = 0;
-    let losses = 0;
-    for (let i = 1; i <= length; i++) {
-      const change = close[close.length - i] - close[close.length - i - 1];
-      if (change > 0) gains += change;
-      else losses -= change;
-    }
-    const avgGain = gains / length;
-    const avgLoss = losses / length;
-    if (avgLoss === 0) return 100;
-    const rs = avgGain / avgLoss;
-    return 100 - (100 / (1 + rs));
-  },
-  roc: function(series, length = 9) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (!series || series.length < length + 1) return null;
-    const prev = series[series.length - 1 - length];
-    const curr = series[series.length - 1];
-    if (prev === 0 || prev === null || prev === undefined) return null;
-    return ((curr - prev) / prev) * 100;
-  },
-  percentrank: function(series, length = 100) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (series.length < 1) return null;
-    const slice = series.slice(-length);
-    const last = slice[slice.length - 1];
-    const sorted = [...slice].sort((a, b) => a - b);
-    let idx = sorted.findIndex(v => v >= last);
-    if (idx < 0) idx = sorted.length - 1;
-    if (sorted.length <= 1) return 0;
-    return (idx / (sorted.length - 1)) * 100;
-  },
-  stoch: function(high, low, close, kLength = 14, dLength = 3, smoothK = 3) {
-    if (!high || high.length < kLength) return null;
-    const highestHigh = Math.max(...high.slice(-kLength));
-    const lowestLow = Math.min(...low.slice(-kLength));
-    const range = highestHigh - lowestLow;
-    if (range === 0) return { k: 50, d: 50 };
-    const rawK = ((close[close.length - 1] - lowestLow) / range) * 100;
-    return { k: rawK, d: builtins.get('sma')([rawK], smoothK) };
-  },
-  macd: function(close, fastLen = 12, slowLen = 26, signalLen = 9) {
-    if (!close || close.length < slowLen + signalLen) return null;
-    const fastEMA = builtins.get('ema')(close, fastLen);
-    const slowEMA = builtins.get('ema')(close, slowLen);
-    const macdLine = fastEMA - slowEMA;
-    const signalLine = builtins.get('ema')([macdLine], signalLen);
-    const histogram = macdLine - signalLine;
-    return { macd: macdLine, signal: signalLine, histogram: histogram };
-  },
-  cci: function(a, b, c, d) {
-    // Supports both ta.cci(source, length) and ta.cci(high, low, close, length) signatures
-    let source;
-    let length;
-    if (Array.isArray(a) && typeof b === 'number' && c === undefined) {
-      source = a;
-      length = b;
-    } else {
-      const high = a;
-      const low = b;
-      const close = c;
-      length = d ?? 20;
-      if (!high || !low || !close) return null;
-      if (!Array.isArray(high) || !Array.isArray(low) || !Array.isArray(close)) return null;
-      source = high.map((h, i) => (h + low[i] + close[i]) / 3);
+    if (!(seconds(tf) > $.chartSeconds)) {
+      const value = expression(s.ctx ?? (s.ctx = new Context()));
+      if ($.options.capture) {
+        let values = $.options.capture.get(s.key);
+        if (!values) $.options.capture.set(s.key, values = []);
+        values[$.bar] = copy(value);
+      }
+      return value;
     }
 
-    if (!source || source.length < length) return null;
-    const sma = builtins.get('sma')(source, length);
-    const slice = source.slice(-length);
-    const meanDev = slice.reduce((sum, val) => sum + Math.abs(val - sma), 0) / length;
-    if (meanDev === 0) return 0;
-    return (source[source.length - 1] - sma) / (0.015 * meanDev);
-  },
-  change: function(series) {
-    if (series === null || series === undefined) return null;
-    if (!Array.isArray(series)) series = [series];
-    if (series.length < 2) return null;
-    return series[series.length - 1] - series[series.length - 2];
-  },
-  mfi: function(high, low, close, volume, length = 14) {
-    if (!high || high.length < length + 1) return null;
-    let posSum = 0;
-    let negSum = 0;
-    for (let i = 1; i <= length; i++) {
-      const tp = (high[high.length - i] + low[low.length - i] + close[close.length - i]) / 3;
-      const prevTp = (high[high.length - i - 1] + low[low.length - i - 1] + close[close.length - i - 1]) / 3;
-      const flow = tp * volume[volume.length - i];
-      if (tp > prevTp) posSum += flow;
-      else if (tp < prevTp) negSum += flow;
-    }
-    if (negSum === 0) return 100;
-    const ratio = posSum / negSum;
-    return 100 - (100 / (1 + ratio));
-  },
-  obv: function(close, volume) {
-    if (!close || close.length < 2) return null;
-    let result = 0;
-    for (let i = 1; i < close.length; i++) {
-      if (close[i] > close[i - 1]) result += volume[i];
-      else if (close[i] < close[i - 1]) result -= volume[i];
-    }
-    return result;
-  },
-  ad: function(high, low, close, volume) {
-    if (!high || high.length < 1) return null;
-    let result = 0;
-    for (let i = 0; i < high.length; i++) {
-      const mf = ((close[i] - low[i]) - (high[i] - close[i])) / (high[i] - low[i]) * volume[i];
-      result += mf;
-    }
-    return result;
-  },
-  adosc: function(high, low, close, volume, fastLen = 3, slowLen = 10) {
-    if (!high || high.length < slowLen) return null;
-    const ad = builtins.get('ad')(high, low, close, volume);
-    const fastEMA = builtins.get('ema')(ad, fastLen);
-    const slowEMA = builtins.get('ema')(ad, slowLen);
-    return fastEMA - slowEMA;
-  },
-  cmf: function(high, low, close, volume, length = 20) {
-    if (!high || high.length < length) return null;
-    let sum = 0;
-    let volSum = 0;
-    for (let i = high.length - length; i < high.length; i++) {
-      const mfv = ((close[i] - low[i]) - (high[i] - close[i])) / (high[i] - low[i]) * volume[i];
-      sum += mfv;
-      volSum += volume[i];
-    }
-    return volSum > 0 ? sum / volSum : 0;
-  },
-  vwap: function(high, low, close, volume) {
-    if (!high || high.length < 1) return null;
-    let priceVolSum = 0;
-    let volSum = 0;
-    for (let i = 0; i < high.length; i++) {
-      const tp = (high[i] + low[i] + close[i]) / 3;
-      priceVolSum += tp * volume[i];
-      volSum += volume[i];
-    }
-    return volSum > 0 ? priceVolSum / volSum : null;
-  },
-  linreg: function(source, length, offset = 0) {
-    if (!source || source.length < length) return null;
-    const slice = source.slice(-length - offset).slice(offset);
-    let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
-    for (let i = 0; i < length; i++) {
-      sumX += i;
-      sumY += slice[i];
-      sumXY += i * slice[i];
-      sumXX += i * i;
-    }
-    const slope = (length * sumXY - sumX * sumY) / (length * sumXX - sumX * sumX);
-    const intercept = (sumY - slope * sumX) / length;
-    return intercept + slope * (length - 1);
-  },
-  correlation: function(source1, source2, length) {
-    if (!source1 || source1.length < length) return null;
-    const slice1 = source1.slice(-length);
-    const slice2 = source2.slice(-length);
-    const mean1 = slice1.reduce((a, b) => a + b, 0) / length;
-    const mean2 = slice2.reduce((a, b) => a + b, 0) / length;
-    let num = 0, den1 = 0, den2 = 0;
-    for (let i = 0; i < length; i++) {
-      const dx = slice1[i] - mean1;
-      const dy = slice2[i] - mean2;
-      num += dx * dy;
-      den1 += dx * dx;
-      den2 += dy * dy;
-    }
-    const den = Math.sqrt(den1 * den2);
-    return den > 0 ? num / den : 0;
-  },
-  variance: function(source, length) {
-    if (!source || source.length < length) return null;
-    const slice = source.slice(-length);
-    const mean = slice.reduce((a, b) => a + b, 0) / length;
-    return slice.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / length;
-  },
-  stdev: function(source, length) {
-    return Math.sqrt(builtins.get('variance')(source, length));
-  },
-  median: function(source, length) {
-    if (!source || source.length < length) return null;
-    const sorted = [...source.slice(-length)].sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  },
-  ta_median: function(source, length) {
-    return builtins.get('median')(source, length);
-  },
-  hl2: function(high, low) {
-    return high && low ? (high[high.length - 1] + low[low.length - 1]) / 2 : null;
-  },
-  hlc3: function(high, low, close) {
-    return high && low && close ? (high[high.length - 1] + low[low.length - 1] + close[close.length - 1]) / 3 : null;
-  },
-  ohlc4: function(open, high, low, close) {
-    return open && high && low && close ? (open[open.length - 1] + high[high.length - 1] + low[low.length - 1] + close[close.length - 1]) / 4 : null;
-  },
-  avg: function(...args) {
-    return args.reduce((a, b) => a + b, 0) / args.length;
-  },
-  max: function(...args) {
-    return Math.max(...args.filter(v => v !== null && v !== undefined));
-  },
-  min: function(...args) {
-    return Math.min(...args.filter(v => v !== null && v !== undefined));
-  },
-  abs: function(value) {
-    return Math.abs(value);
-  },
-  sqrt: function(value) {
-    return Math.sqrt(value);
-  },
-  pow: function(base, exp) {
-    return Math.pow(base, exp);
-  },
-  exp: function(value) {
-    return Math.exp(value);
-  },
-  log: function(value) {
-    return Math.log(value);
-  },
-  log10: function(value) {
-    return Math.log10(value);
-  },
-  sin: function(value) {
-    return Math.sin(value);
-  },
-  cos: function(value) {
-    return Math.cos(value);
-  },
-  tan: function(value) {
-    return Math.tan(value);
-  },
-  asin: function(value) {
-    return Math.asin(value);
-  },
-  acos: function(value) {
-    return Math.acos(value);
-  },
-  atan: function(value) {
-    return Math.atan(value);
-  },
-  todegrees: function(radians) {
-    return radians * (180 / Math.PI);
-  },
-  toradians: function(degrees) {
-    return degrees * (Math.PI / 180);
-  },
-  floor: function(value) {
-    return Math.floor(value);
-  },
-  ceil: function(value) {
-    return Math.ceil(value);
-  },
-  round: function(value, decimals = 0) {
-    const factor = Math.pow(10, decimals);
-    return Math.round(value * factor) / factor;
-  },
-  cum: function(series) {
-    if (!series) return null;
-    return series.reduce((sum, val) => sum + val, 0);
-  },
-  sum: function(series, length) {
-    if (!series || series.length < length) return null;
-    return series.slice(-length).reduce((a, b) => a + b, 0);
-  },
-  highest: function(series, length) {
-    if (!series || series.length < length) return null;
-    return Math.max(...series.slice(-length));
-  },
-  lowest: function(series, length) {
-    if (!series || series.length < length) return null;
-    return Math.min(...series.slice(-length));
-  },
-  highestbars: function(series, length) {
-    if (!series || series.length < length) return null;
-    const slice = series.slice(-length);
-    const maxVal = Math.max(...slice);
-    return length - 1 - slice.indexOf(maxVal);
-  },
-  lowestbars: function(series, length) {
-    if (!series || series.length < length) return null;
-    const slice = series.slice(-length);
-    const minVal = Math.min(...slice);
-    return length - 1 - slice.indexOf(minVal);
-  },
-  rising: function(series, length) {
-    if (!series || series.length < length) return false;
-    for (let i = series.length - length; i < series.length - 1; i++) {
-      if (series[i] >= series[i + 1]) return false;
-    }
-    return true;
-  },
-  falling: function(series, length) {
-    if (!series || series.length < length) return false;
-    for (let i = series.length - length; i < series.length - 1; i++) {
-      if (series[i] <= series[i + 1]) return false;
-    }
-    return true;
-  },
-  cross: function(series1, series2) {
-    if (series1 === null || series1 === undefined) return false;
-    if (series2 === null || series2 === undefined) return false;
-    if (!Array.isArray(series1)) series1 = [series1];
-    if (!Array.isArray(series2)) series2 = [series2];
-    if (series1.length < 2 || series2.length < 2) return false;
-    const i = series1.length - 1;
-    return (series1[i - 1] < series2[i - 1] && series1[i] >= series2[i]) ||
-           (series1[i - 1] > series2[i - 1] && series1[i] <= series2[i]);
-  },
-  crossover: function(series1, series2) {
-    if (series1 === null || series1 === undefined) return false;
-    if (series2 === null || series2 === undefined) return false;
-    if (!Array.isArray(series1)) series1 = [series1];
-    if (!Array.isArray(series2)) series2 = [series2];
-    if (series1.length < 2 || series2.length < 2) return false;
-    const i = series1.length - 1;
-    return series1[i - 1] < series2[i - 1] && series1[i] >= series2[i];
-  },
-  crossunder: function(series1, series2) {
-    if (series1 === null || series1 === undefined) return false;
-    if (series2 === null || series2 === undefined) return false;
-    if (!Array.isArray(series1)) series1 = [series1];
-    if (!Array.isArray(series2)) series2 = [series2];
-    if (series1.length < 2 || series2.length < 2) return false;
-    const i = series1.length - 1;
-    return series1[i - 1] > series2[i - 1] && series1[i] <= series2[i];
-  },
-  offset: function(series, offset) {
-    if (!Array.isArray(series)) return null;
-    const idx = series.length - 1 - offset;
-    return idx >= 0 ? series[idx] : null;
-  },
-  valuewhen: function(condition, source, occurrence = 1) {
-    if (condition === null || condition === undefined) return null;
-    if (source === null || source === undefined) return null;
-    if (!Array.isArray(condition)) condition = [condition];
-    if (!Array.isArray(source)) source = [source];
-    let count = 0;
-    for (let i = condition.length - 1; i >= 0; i--) {
-      if (condition[i]) {
-        count++;
-        if (count === occurrence) return source[i];
-      }
-    }
-    return null;
-  },
-  barssince: function(condition) {
-    if (condition === null || condition === undefined) return null;
-    if (!Array.isArray(condition)) {
-      return condition ? 0 : null;
-    }
-    for (let i = condition.length - 1; i >= 0; i--) {
-      if (condition[i]) return condition.length - 1 - i;
-    }
-    return null;
-  },
-  year: function(timestamp) {
-    const date = timestamp ? new Date(timestamp) : new Date();
-    return date.getFullYear();
-  },
-  month: function(timestamp) {
-    const date = timestamp ? new Date(timestamp) : new Date();
-    return date.getMonth() + 1;
-  },
-  weekofyear: function(timestamp) {
-    const date = timestamp ? new Date(timestamp) : new Date();
-    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-    const dayNum = d.getUTCDay();
-    d.setUTCDate(d.getUTCDate() + 4 - (dayNum || 7));
-    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-    return Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
-  },
-  dayofmonth: function(timestamp) {
-    const date = timestamp ? new Date(timestamp) : new Date();
-    return date.getDate();
-  },
-  hour: function(timestamp) {
-    const date = timestamp ? new Date(timestamp) : new Date();
-    return date.getHours();
-  },
-  minute: function(timestamp) {
-    const date = timestamp ? new Date(timestamp) : new Date();
-    return date.getMinutes();
-  },
-  second: function(timestamp) {
-    const date = timestamp ? new Date(timestamp) : new Date();
-    return date.getSeconds();
-  },
-  timestamp: function(year, month, day, hour = 0, minute = 0, second = 0) {
-    return Date.UTC(year, month - 1, day, hour, minute, second);
-  },
-  na: function(value) {
-    return value === null || value === undefined || (typeof value === 'number' && isNaN(value));
-  },
-  nz: function(value, replacement = 0) {
-    return value === null || value === undefined || isNaN(value) ? replacement : value;
-  },
-  isna: function(value) {
-    return value === null || value === undefined || isNaN(value);
-  },
-  isempty: function(value) {
-    return value === null || value === undefined || value === '';
-  },
-  fixnan: function(value, replacement = 0) {
-    return builtins.get('nz')(value, replacement);
-  },
-  plot: function(series, title = '', color = null, linewidth = 1) {
-    const rt = globalThis.__pineRuntime;
-    if (!rt) return series;
-    const bar = rt.__barIndex | 0;
-    const ord = (rt.__plotIdx = (rt.__plotIdx | 0) + 1) - 1;
-    const key = (title && String(title)) || ('plot_' + ord);
-    let p = rt.plots[key];
-    if (!p) p = rt.plots[key] = { title: key, color, linewidth, data: [] };
-    p.data[bar] = this.__scalar(series);
-    return series;
-  },
-  lineNew: function(x1, y1, x2, y2, opts = {}) {
-    return this.__decDraw({ x1, y1, x2, y2, opts, _type: 'line' });
-  },
-  lineDelete: function(l) {
-    return null;
-  },
-  lineSetXY: function(line, point, x, y) {
-    if (!line) return null;
-    if (point === 0 || point === 'x1') { line.x1 = x; line.y1 = y; }
-    else { line.x2 = x; line.y2 = y; }
-    return line;
-  },
-  lineGetX: function(line, point) {
-    if (!line) return null;
-    return point === 0 || point === 'x1' ? line.x1 : line.x2;
-  },
-  lineGetY: function(line, point) {
-    if (!line) return null;
-    return point === 0 || point === 'y1' ? line.y1 : line.y2;
-  },
-  labelNew: function(x, y, text = '', opts = {}) {
-    return this.__decDraw({ x, y, text, opts, _type: 'label' });
-  },
-  labelDelete: function(l) {
-    return null;
-  },
-  labelSetText: function(label, text) {
-    if (!label) return null;
-    label.text = text;
-    return label;
-  },
-  labelGetText: function(label) {
-    if (!label) return '';
-    return label.text || '';
-  },
-  boxNew: function(left, top, right, bottom, opts = {}) {
-    return this.__decDraw({ left, top, right, bottom, opts, _type: 'box' });
-  },
-  boxDelete: function(box) {
-    return null;
-  },
-  boxSetLeftTop: function(box, left, top) {
-    if (!box) return null;
-    box.left = left;
-    box.top = top;
-    return box;
-  },
-  boxSetRightBottom: function(box, right, bottom) {
-    if (!box) return null;
-    box.right = right;
-    box.bottom = bottom;
-    return box;
-  },
-  polylineNew: function(points, opts = {}) {
-    return this.__decDraw({ points: points || [], opts, _type: 'polyline' });
-  },
-  polylineDelete: function(poly) {
-    return null;
-  },
-  plotshape: function(condition, ...rest) {
-    const rt = globalThis.__pineRuntime;
-    if (!rt) return condition;
-    const bar = rt.__barIndex | 0;
-    const ord = (rt.__shapeIdx = (rt.__shapeIdx | 0) + 1) - 1;
-    let key = 'shape_' + ord;
-    for (const r of rest) {
-      if (typeof r === 'string') { key = r; break; }
-      if (r && typeof r === 'object' && r.title) { key = String(r.title); break; }
-    }
-    let s = rt.plotshapes[key];
-    if (!s) s = rt.plotshapes[key] = { title: key, data: [] };
-    s.data[bar] = !!this.__scalar(condition);
-    return condition;
-  },
-  indicator: function(title, shorttitle, overlay, opts) {
-    if (globalThis.__pineRuntime) {
-      globalThis.__pineRuntime.indicator = { title, shorttitle, overlay, opts };
-    }
-    return null;
-  },
-  strategy: function(title, shorttitle, overlay, opts) {
-    if (globalThis.__pineRuntime) {
-      globalThis.__pineRuntime.strategy = { title, shorttitle, overlay, opts };
-    }
-    return null;
-  },
-  plotbar: function(open, high, low, close, title, color, editable, showLast) {
-    return { open, high, low, close };
-  },
-  plotcandle: function(open, high, low, close, title, color, wickColor, borderColor, editable, showLast) {
-    return { open, high, low, close };
-  },
-  alert: function(condition, message, frequency) {
-    console.log('Alert:', condition ? message : 'Condition not met');
-    return condition;
-  },
-  strategyEntry: function(id, direction, qty, limit, stop, ocaName, ocaType, comment) {
-    console.log(`Strategy Entry: ${id} ${direction}`);
-    return true;
-  },
-  strategyExit: function(id, fromEntry, qty, limit, stop, ocaName, comment) {
-    console.log(`Strategy Exit: ${id}`);
-    return true;
-  },
-  strategyOrder: function(id, direction, qty, limit, stop, ocaName, ocaType, comment) {
-    console.log(`Strategy Order: ${id} ${direction}`);
-    return true;
-  },
-  strategyClose: function(id, comment, qty, percent, immediately) {
-    console.log(`Strategy Close: ${id}`);
-    return true;
-  },
-  strategyLong: function() {
-    return 'long';
-  },
-  strategyShort: function() {
-    return 'short';
-  },
-  chartPointFromIndex: function(_index, _price) {
-    return { index: _index ?? null, price: _price ?? null };
-  },
-  chartPointNew: function(_time, _price) {
-    return { time: _time ?? null, price: _price ?? null };
-  },
-  mapNew: function() {
-    return this.__decMap(new Map());
-  },
-  mapSize: function(m) {
-    return m instanceof Map ? m.size : 0;
-  },
-  mapGet: function(m, key, defval) {
-    if (!(m instanceof Map)) return defval ?? null;
-    if (!m.has(key)) return defval ?? null;
-    return m.get(key);
-  },
-  mapSet: function(m, key, value) {
-    if (!(m instanceof Map)) return null;
-    m.set(key, value);
-    return value;
-  },
-  mapRemove: function(m, key) {
-    if (!(m instanceof Map)) return false;
-    return m.delete(key);
-  },
-  mapKeys: function(m) {
-    if (!(m instanceof Map)) return [];
-    return Array.from(m.keys());
-  },
-  mapValues: function(m) {
-    if (!(m instanceof Map)) return [];
-    return Array.from(m.values());
-  },
-  mapContains: function(m, key) {
-    if (!(m instanceof Map)) return false;
-    return m.has(key);
-  },
-  matrixNew: function(rows, cols, initialValue = 0) {
-    const r = Math.max(0, rows ?? 0);
-    const c = Math.max(0, cols ?? 0);
-    const data = Array.from({ length: r }, () => Array.from({ length: c }, () => initialValue));
-    return this.__decMatrix({ rows: r, cols: c, data });
-  },
-  matrixRows: function(m) {
-    return m?.rows ?? 0;
-  },
-  matrixCols: function(m) {
-    return m?.cols ?? 0;
-  },
-  matrixGet: function(m, row, col) {
-    if (!m || !Array.isArray(m.data)) return null;
-    return m.data?.[row]?.[col] ?? null;
-  },
-  matrixSet: function(m, row, col, value) {
-    if (!m || !Array.isArray(m.data)) return null;
-    if (!Array.isArray(m.data[row])) return null;
-    m.data[row][col] = value;
-    return value;
-  },
-  matrixFill: function(m, value) {
-    if (!m || !Array.isArray(m.data)) return null;
-    for (let r = 0; r < (m.rows ?? 0); r++) {
-      for (let c = 0; c < (m.cols ?? 0); c++) {
-        if (m.data[r]) m.data[r][c] = value;
-      }
-    }
-    return m;
-  },
-  matrixSum: function(m) {
-    if (!m || !Array.isArray(m.data)) return null;
-    let s = 0;
-    for (let r = 0; r < (m.rows ?? 0); r++) {
-      for (let c = 0; c < (m.cols ?? 0); c++) {
-        const v = m.data?.[r]?.[c];
-        if (typeof v === 'number' && !Number.isNaN(v)) s += v;
-      }
-    }
-    return s;
-  },
-  matrixAvg: function(m) {
-    if (!m || !Array.isArray(m.data)) return null;
-    const n = (m.rows ?? 0) * (m.cols ?? 0);
-    if (n === 0) return null;
-    const s = builtins.get('matrixSum')(m);
-    return (typeof s === 'number') ? (s / n) : null;
-  },
-  matrixMin: function(m) {
-    if (!m || !Array.isArray(m.data)) return null;
-    let out = null;
-    for (let r = 0; r < (m.rows ?? 0); r++) {
-      for (let c = 0; c < (m.cols ?? 0); c++) {
-        const v = m.data?.[r]?.[c];
-        if (typeof v !== 'number' || Number.isNaN(v)) continue;
-        out = (out === null) ? v : Math.min(out, v);
-      }
-    }
-    return out;
-  },
-  matrixMax: function(m) {
-    if (!m || !Array.isArray(m.data)) return null;
-    let out = null;
-    for (let r = 0; r < (m.rows ?? 0); r++) {
-      for (let c = 0; c < (m.cols ?? 0); c++) {
-        const v = m.data?.[r]?.[c];
-        if (typeof v !== 'number' || Number.isNaN(v)) continue;
-        out = (out === null) ? v : Math.max(out, v);
-      }
-    }
-    return out;
-  },
-  matrixTranspose: function(m) {
-    if (!m || !Array.isArray(m.data)) return null;
-    const r = m.rows ?? 0;
-    const c = m.cols ?? 0;
-    const out = builtins.get('matrixNew')(c, r, 0);
-    for (let i = 0; i < r; i++) {
-      for (let j = 0; j < c; j++) {
-        out.data[j][i] = m.data?.[i]?.[j] ?? 0;
-      }
-    }
-    return out;
-  },
-  matrixMult: function(a, b) {
-    if (!a || !b || !Array.isArray(a.data) || !Array.isArray(b.data)) return null;
-    const aRows = a.rows ?? 0;
-    const aCols = a.cols ?? 0;
-    const bRows = b.rows ?? 0;
-    const bCols = b.cols ?? 0;
-    if (aCols !== bRows) return null;
-    const out = builtins.get('matrixNew')(aRows, bCols, 0);
-    for (let i = 0; i < aRows; i++) {
-      for (let j = 0; j < bCols; j++) {
-        let s = 0;
-        for (let k = 0; k < aCols; k++) {
-          const av = a.data?.[i]?.[k] ?? 0;
-          const bv = b.data?.[k]?.[j] ?? 0;
-          s += av * bv;
+    if (!s.bars) {
+      s.bars = Object.fromEntries(COLUMNS.map((c) => [c, []]));
+      s.ctx = new Context();
+      s.next = 0;
+      s.groups = [];
+      const time = $.bars.time;
+      for (let i = 0; i < time.length; i++) {
+        if (i === 0 || bucket(time[i], tf) !== bucket(time[i - 1], tf)) {
+          s.groups.push({ start: i, end: i });
+        } else {
+          s.groups[s.groups.length - 1].end = i;
         }
-        out.data[i][j] = s;
+      }
+      for (const { start, end } of s.groups) {
+        const k = s.bars.time.length;
+        s.bars.open.push($.bars.open[start]);
+        s.bars.high.push(Math.max(...$.bars.high.slice(start, end + 1)));
+        s.bars.low.push(Math.min(...$.bars.low.slice(start, end + 1)));
+        s.bars.close.push($.bars.close[end]);
+        s.bars.volume.push(total($.bars.volume.slice(start, end + 1)));
+        s.bars.time.push(time[start]);
+        s.bars.time_close.push($.bars.time_close[end]);
+        derive(s.bars, k);
       }
     }
-    return out;
-  },
-  matrixInv: function(m) {
-    if (!m || !Array.isArray(m.data)) return null;
-    const r = m.rows ?? 0;
-    const c = m.cols ?? 0;
-    if (r !== c) return null;
-    if (r === 2) {
-      const a = m.data?.[0]?.[0] ?? 0;
-      const b = m.data?.[0]?.[1] ?? 0;
-      const d = m.data?.[1]?.[0] ?? 0;
-      const e = m.data?.[1]?.[1] ?? 0;
-      const det = (a * e) - (b * d);
-      if (det === 0) return null;
-      const out = builtins.get('matrixNew')(2, 2, 0);
-      out.data[0][0] = e / det;
-      out.data[0][1] = -b / det;
-      out.data[1][0] = -d / det;
-      out.data[1][1] = a / det;
-      return out;
+
+    const chartBar = $.bar;
+    let changed = false;
+    while (s.next < s.groups.length) {
+      const group = s.groups[s.next];
+      if ((lookahead === 'lookahead_on' ? group.start : group.end) > chartBar) break;
+      // The newest group may still be forming: it is complete only if the next
+      // chart bar would start a new period.
+      if (lookahead !== 'lookahead_on' && s.next === s.groups.length - 1 &&
+        bucket($.bars.time_close[group.end], tf) === bucket($.bars.time[group.end], tf)) break;
+      if (usesVariables) {
+        s.value = runOn(tf, s.bars).get(s.key)?.[s.next] ?? s.value;
+      } else {
+        const chart = { bars: $.bars, last: $.last_bar_index };
+        $.bars = s.bars;
+        $.last_bar_index = s.groups.length - 1;
+        $.setBar(s.next);
+        s.value = copy(expression(s.ctx));
+        $.bars = chart.bars;
+        $.last_bar_index = chart.last;
+        $.setBar(chartBar);
+      }
+      s.next++;
+      changed = true;
     }
-    return null;
-  },
-  __jacobiEigen: function(m) {
-    if (!m || !Array.isArray(m.data)) return null;
-    const n = m.rows ?? 0;
-    if (n === 0 || n !== (m.cols ?? 0)) return null;
-    // Work on a copy so the input matrix is untouched.
-    const a = m.data.map(row => row.slice());
-    const v = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => (i === j ? 1 : 0)));
+    if (s.value === undefined || (gaps === 'gaps_on' && !changed)) {
+      // Nothing completed yet; evaluate once to learn the tuple arity.
+      const probe = s.value ?? expression(new Context());
+      return Array.isArray(probe) ? probe.map(() => NaN) : NaN;
+    }
+    return s.value;
+  };
+
+  // Lower-timeframe data is not available, so each chart bar holds one sample.
+  $.security_lower_tf = (s, symbol, tf, expression) => {
+    $.warn('request.security_lower_tf: no intrabar data; each bar holds a single sample');
+    const value = expression(s.ctx ?? (s.ctx = new Context()));
+    return Array.isArray(value) ? value.map((v) => [v]) : [value];
+  };
+
+  $.warn = (message) => {
+    if (!$.out.warnings.includes(message)) $.out.warnings.push(message);
+  };
+
+  // --- Engine ---------------------------------------------------------------
+
+  // Runs `main` once per bar. `data` holds equal-length arrays
+  // { open, high, low, close, volume, time }; time is in milliseconds.
+  $.run = (main, data = {}, options = {}) => {
+    const close = Array.from(data.close ?? [], Number);
+    const n = close.length;
+    const column = (name, fallback) => (data[name] ? Array.from(data[name], Number) : fallback);
+    const time = column('time', close.map((_, i) => i * 86400000));
+    const bars = {
+      open: column('open', close), high: column('high', close), low: column('low', close), close,
+      volume: column('volume', new Array(n).fill(0)), time, hl2: [], hlc3: [], ohlc4: [], hlcc4: [],
+    };
+    const gaps = time.slice(1, 200).map((t, i) => t - time[i]).filter((g) => g > 0).sort((a, b) => a - b);
+    $.chartSeconds = options.timeframe ? NaN : (gaps[gaps.length >> 1] ?? 86400000) / 1000;
+    if (options.timeframe) $.chartSeconds = seconds(options.timeframe);
+    bars.time_close = time.map((t) => t + $.chartSeconds * 1000);
+    for (let i = 0; i < n; i++) derive(bars, i);
+
+    const ticker = options.symbol ?? 'SYNTHETIC';
+    $.syminfo = {
+      tickerid: ticker, ticker: ticker.split(':').pop(), prefix: ticker.includes(':') ? ticker.split(':')[0] : '',
+      mintick: 0.01, pointvalue: 1, currency: 'USD', basecurrency: '', type: 'stock', timezone: 'Etc/UTC',
+      session: '24x7', description: ticker, ...options.syminfo,
+    };
+    $.mintick = $.syminfo.mintick;
+    const period = options.timeframe ?? periodName($.chartSeconds);
+    Object.assign($.timeframe, {
+      period, main_period: period, multiplier: parseInt(period, 10) || 1,
+      isseconds: period.endsWith('S'), isminutes: /^\d+$/.test(period), isintraday: $.chartSeconds < 86400,
+      isdaily: period.endsWith('D'), isweekly: period.endsWith('W'), ismonthly: period.endsWith('M'),
+      isdwm: $.chartSeconds >= 86400,
+    });
+
+    $.bars = bars;
+    $.options = options;
+    $.plotKeys = {};
+    $.timeframeRuns = new Map();
+    $.last_bar_index = n - 1;
+    $.last_bar_time = time[n - 1];
+    $.timenow = options.now ?? time[n - 1];
+    $.out = {
+      bars: n, plots: {}, plotshapes: {}, candles: {}, bgcolors: {}, barcolors: {}, hlines: {},
+      alerts: [], logs: [], warnings: [], indicator: null, strategy: null, drawings: {},
+    };
+    for (const hook of $.resetHooks) hook();
+
+    const root = new Context();
+    for (let i = 0; i < n; i++) {
+      $.setBar(i);
+      for (const hook of $.beforeBar) hook();
+      main(root);
+      for (const hook of $.afterBar) hook();
+    }
+
+    // Every output series gets exactly one entry per bar.
+    const fill = (group, empty) => {
+      for (const series of Object.values($.out[group])) {
+        if (!series.data) continue;
+        for (let i = 0; i < n; i++) if (series.data[i] === undefined) series.data[i] = empty;
+      }
+    };
+    for (const group of ['plots', 'candles', 'bgcolors', 'barcolors']) fill(group, null);
+    fill('plotshapes', false);
+    return $.out;
+  };
+  $.resetHooks = [];
+  $.beforeBar = [];
+  $.afterBar = [];
+
+  return $;
+}
+
+function installObjects($) {
+  const isNa = $.na;
+
+  // --- Arrays ---------------------------------------------------------------
+
+  const check = (a, i) => {
+    const j = i < 0 ? a.length + i : i;
+    if (!(j >= 0 && j < a.length)) throw new Error(`Array index ${i} is out of bounds, size is ${a.length}`);
+    return Math.floor(j);
+  };
+  const numbers = (a) => a.filter((v) => !isNa(v)).map(Number);
+  const ascending = (a) => numbers(a).sort((x, y) => x - y);
+  const sum = (a) => numbers(a).reduce((t, v) => t + v, 0);
+  const avg = (a) => { const v = numbers(a); return v.length ? sum(v) / v.length : NaN; };
+  const variance = (a, biased = true) => {
+    const v = numbers(a);
+    const m = avg(v);
+    return v.length ? v.reduce((t, x) => t + (x - m) ** 2, 0) / (v.length - (biased ? 0 : 1)) : NaN;
+  };
+  const filled = (size = 0, value = NaN) => new Array(size).fill(value);
+  const compare = (order) => (x, y) => {
+    const r = isNa(x) ? 1 : isNa(y) ? -1 : x < y ? -1 : x > y ? 1 : 0;
+    return order === 'descending' ? -r : r;
+  };
+  const search = (a, v) => {
+    let lo = 0, hi = a.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (a[mid] === v) return { found: mid, lo };
+      if (a[mid] < v) lo = mid + 1; else hi = mid - 1;
+    }
+    return { found: -1, lo };
+  };
+  const nth = (a, order) => ascending(a)[order];
+
+  const array = {
+    new: filled,
+    from: (...items) => items,
+    size: (a) => a.length,
+    // An na index (e.g. from a higher timeframe with no bar yet) reads as na.
+    get: (a, i) => (isNa(i) ? NaN : a[check(a, i)]),
+    set: (a, i, v) => { a[check(a, i)] = v; },
+    push: (a, v) => { a.push(v); },
+    unshift: (a, v) => { a.unshift(v); },
+    insert: (a, i, v) => { a.splice(i < 0 ? a.length + i : i, 0, v); },
+    pop: (a) => { check(a, a.length - 1); return a.pop(); },
+    shift: (a) => { check(a, 0); return a.shift(); },
+    remove: (a, i) => a.splice(check(a, i), 1)[0],
+    clear: (a) => { a.length = 0; },
+    first: (a) => a[check(a, 0)],
+    last: (a) => a[check(a, a.length - 1)],
+    copy: (a) => a.slice(),
+    slice: (a, from, to) => a.slice(from, to),
+    concat: (a, b) => { a.push(...b); return a; },
+    fill: (a, v, from = 0, to) => { a.fill(v, from, to ?? a.length); },
+    join: (a, sep = ',') => a.map((v) => (typeof v === 'number' ? $.str.tostring(v) : v)).join(sep),
+    reverse: (a) => { a.reverse(); },
+    sort: (a, order) => { a.sort(compare(order)); },
+    sort_indices: (a, order) => a.map((_, i) => i).sort((i, j) => compare(order)(a[i], a[j])),
+    includes: (a, v) => a.includes(v),
+    indexof: (a, v) => a.indexOf(v),
+    lastindexof: (a, v) => a.lastIndexOf(v),
+    binary_search: (a, v) => search(a, v).found,
+    binary_search_leftmost: (a, v) => { const r = search(a, v); return r.found >= 0 ? r.found : r.lo - 1; },
+    binary_search_rightmost: (a, v) => { const r = search(a, v); return r.found >= 0 ? r.found : r.lo; },
+    sum,
+    avg,
+    min: (a, n = 0) => nth(a, n) ?? NaN,
+    max: (a, n = 0) => { const o = ascending(a); return o[o.length - 1 - n] ?? NaN; },
+    range: (a) => { const o = ascending(a); return o[o.length - 1] - o[0]; },
+    median: (a) => {
+      const o = ascending(a);
+      const mid = o.length >> 1;
+      return !o.length ? NaN : o.length % 2 ? o[mid] : (o[mid - 1] + o[mid]) / 2;
+    },
+    mode: (a) => {
+      let best = NaN, count = 0;
+      for (const v of ascending(a)) {
+        const c = a.filter((x) => x === v).length;
+        if (c > count) { best = v; count = c; }
+      }
+      return best;
+    },
+    variance,
+    stdev: (a, biased = true) => Math.sqrt(variance(a, biased)),
+    covariance: (a, b, biased = true) => {
+      const ma = avg(a), mb = avg(b);
+      return a.reduce((t, v, i) => t + (v - ma) * (b[i] - mb), 0) / (a.length - (biased ? 0 : 1));
+    },
+    standardize: (a) => {
+      const m = avg(a), s = Math.sqrt(variance(a));
+      return a.map((v) => (s ? (v - m) / s : 1));
+    },
+    abs: (a) => a.map(Math.abs),
+    every: (a) => a.every((v) => v && !isNa(v)),
+    some: (a) => a.some((v) => v && !isNa(v)),
+    percentrank: (a, i) => ((numbers(a).filter((v) => v <= a[i]).length - 1) / (a.length - 1)) * 100,
+    percentile_nearest_rank: (a, pct) => ascending(a)[Math.max(Math.ceil((pct / 100) * a.length) - 1, 0)],
+    percentile_linear_interpolation: (a, pct) => {
+      const o = ascending(a);
+      const pos = Math.min(Math.max((pct / 100) * o.length - 0.5, 0), o.length - 1);
+      const lo = Math.floor(pos);
+      return o[lo] + (o[Math.min(lo + 1, o.length - 1)] - o[lo]) * (pos - lo);
+    },
+  };
+  for (const type of ['float', 'int', 'string', 'color', 'line', 'label', 'box', 'table', 'linefill']) {
+    array[`new_${type}`] = filled;
+  }
+  array.new_bool = (size, value = false) => filled(size, value);
+  $.array = array;
+
+  // --- Maps -----------------------------------------------------------------
+
+  $.map = {
+    new: () => new Map(),
+    get: (m, k) => (m.has(k) ? m.get(k) : NaN),
+    put: (m, k, v) => { const old = m.has(k) ? m.get(k) : NaN; m.set(k, v); return old; },
+    remove: (m, k) => { const old = m.has(k) ? m.get(k) : NaN; m.delete(k); return old; },
+    contains: (m, k) => m.has(k),
+    keys: (m) => [...m.keys()],
+    values: (m) => [...m.values()],
+    size: (m) => m.size,
+    clear: (m) => { m.clear(); },
+    copy: (m) => new Map(m),
+    put_all: (m, other) => { for (const [k, v] of other) m.set(k, v); },
+  };
+
+  // --- Matrices -------------------------------------------------------------
+
+  const make = (rows) => ({ __kind: 'matrix', d: rows });
+  const build = (r, c, f) => make(Array.from({ length: r }, (_, i) => Array.from({ length: c }, (_, j) => f(i, j))));
+  const rows = (m) => m.d.length;
+  const cols = (m) => m.d[0]?.length ?? 0;
+  const flat = (m) => m.d.flat();
+  const cell = (m, i, j) => {
+    if (!(i >= 0 && i < rows(m) && j >= 0 && j < cols(m))) {
+      throw new Error(`Matrix index [${i}, ${j}] is out of bounds`);
+    }
+  };
+  // Gauss-Jordan elimination; returns { det, inverse }.
+  const eliminate = (m) => {
+    const n = rows(m);
+    if (n !== cols(m)) return { det: NaN, inverse: NaN };
+    const a = m.d.map((r, i) => [...r, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+    let det = 1;
+    for (let c = 0; c < n; c++) {
+      let p = c;
+      for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+      if (Math.abs(a[p][c]) < 1e-12) return { det: 0, inverse: NaN };
+      if (p !== c) { [a[p], a[c]] = [a[c], a[p]]; det = -det; }
+      det *= a[c][c];
+      const lead = a[c][c];
+      a[c] = a[c].map((v) => v / lead);
+      for (let r = 0; r < n; r++) {
+        if (r === c) continue;
+        const f = a[r][c];
+        a[r] = a[r].map((v, k) => v - f * a[c][k]);
+      }
+    }
+    return { det, inverse: make(a.map((r) => r.slice(n))) };
+  };
+  // Jacobi rotations; exact for symmetric matrices.
+  const eigen = (m) => {
+    const n = rows(m);
+    const a = m.d.map((r) => r.slice());
+    const v = build(n, n, (i, j) => (i === j ? 1 : 0)).d;
     for (let sweep = 0; sweep < 100; sweep++) {
       let off = 0;
-      for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) off += a[p][q] * a[p][q];
+      for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) off += a[p][q] ** 2;
       if (off < 1e-20) break;
       for (let p = 0; p < n; p++) {
         for (let q = p + 1; q < n; q++) {
-          if (Math.abs(a[p][q]) < 1e-18) continue;
+          if (Math.abs(a[p][q]) < 1e-15) continue;
           const theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
           const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
-          const cos = 1 / Math.sqrt(t * t + 1);
-          const sin = t * cos;
-          for (let k = 0; k < n; k++) {
-            const akp = a[k][p], akq = a[k][q];
-            a[k][p] = cos * akp - sin * akq;
-            a[k][q] = sin * akp + cos * akq;
-          }
-          for (let k = 0; k < n; k++) {
-            const apk = a[p][k], aqk = a[q][k];
-            a[p][k] = cos * apk - sin * aqk;
-            a[q][k] = sin * apk + cos * aqk;
-          }
-          for (let k = 0; k < n; k++) {
-            const vkp = v[k][p], vkq = v[k][q];
-            v[k][p] = cos * vkp - sin * vkq;
-            v[k][q] = sin * vkp + cos * vkq;
-          }
-        }
-      }
-    }
-    // Sort eigenpairs by eigenvalue, descending.
-    const order = Array.from({ length: n }, (_, i) => i).sort((i, j) => a[j][j] - a[i][i]);
-    const values = order.map(i => a[i][i]);
-    const vectors = Array.from({ length: n }, (_, r) => order.map(c => v[r][c]));
-    return { values, vectors };
-  },
-  matrixEigenvalues: function(m) {
-    const e = this.__jacobiEigen(m);
-    return this.__decArr(e ? e.values : []);
-  },
-  matrixEigenvectors: function(m) {
-    const e = this.__jacobiEigen(m);
-    if (!e) return this.__decMatrix({ rows: 0, cols: 0, data: [] });
-    return this.__decMatrix({ rows: e.vectors.length, cols: e.vectors.length, data: e.vectors });
-  },
-  requestSecurity: function(symbol, timeframe, expression) {
-    return expression;
-  },
-  arrayNew: function(initialSize = 0, initialValue = 0) {
-    return this.__decArr(Array(initialSize).fill(initialValue));
-  },
-  arraySize: function(arr) {
-    return arr ? arr.length : 0;
-  },
-  arrayGet: function(arr, index) {
-    return arr && arr[index] !== undefined ? arr[index] : null;
-  },
-  arraySet: function(arr, index, value) {
-    if (arr) arr[index] = value;
-    return value;
-  },
-  arrayPush: function(arr, value) {
-    if (arr) arr.push(value);
-    return value;
-  },
-  arrayPop: function(arr) {
-    return arr ? arr.pop() : null;
-  },
-  arrayShift: function(arr) {
-    return arr ? arr.shift() : null;
-  },
-  arrayUnshift: function(arr, value) {
-    if (arr) arr.unshift(value);
-    return value;
-  },
-  arrayClear: function(arr) {
-    if (arr) arr.length = 0;
-    return null;
-  },
-  arrayInsert: function(arr, index, value) {
-    if (!arr) return value;
-    const i = Math.max(0, Math.min(arr.length, Number(index) || 0));
-    arr.splice(i, 0, value);
-    return value;
-  },
-  arrayRemove: function(arr, index) {
-    if (!arr) return null;
-    const i = Number(index) || 0;
-    if (i < 0 || i >= arr.length) return null;
-    const removed = arr.splice(i, 1);
-    return removed.length ? removed[0] : null;
-  },
-  arrayFill: function(arr, value, startIndex = 0, endIndex = null) {
-    if (!arr) return arr;
-    const start = Number(startIndex) || 0;
-    const end = endIndex === null || endIndex === undefined ? arr.length : Number(endIndex) || 0;
-    arr.fill(value, start, end);
-    return arr;
-  },
-  arraySlice: function(arr, startIndex = 0, endIndex = null) {
-    if (!arr) return this.__decArr([]);
-    const start = Number(startIndex) || 0;
-    const end = endIndex === null || endIndex === undefined ? arr.length : Number(endIndex) || 0;
-    return this.__decArr(arr.slice(start, end));
-  },
-  arraySort: function(arr, order = 'ascending') {
-    if (arr) arr.sort((a, b) => order === 'ascending' ? a - b : b - a);
-    return arr;
-  },
-  arrayReverse: function(arr) {
-    if (arr) arr.reverse();
-    return arr;
-  },
-  arrayContains: function(arr, value) {
-    return arr ? arr.includes(value) : false;
-  },
-  arrayIndexOf: function(arr, value) {
-    return arr ? arr.indexOf(value) : -1;
-  },
-  arrayLastIndexOf: function(arr, value) {
-    return arr ? arr.lastIndexOf(value) : -1;
-  },
-  arraySum: function(arr) {
-    return arr ? arr.reduce((a, b) => a + b, 0) : 0;
-  },
-  arrayAvg: function(arr) {
-    return arr && arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
-  },
-  arrayMin: function(arr) {
-    return arr && arr.length > 0 ? Math.min(...arr) : null;
-  },
-  arrayMax: function(arr) {
-    return arr && arr.length > 0 ? Math.max(...arr) : null;
-  },
-  arrayStdev: function(arr) {
-    if (!arr || arr.length === 0) return null;
-    const mean = arr.reduce((a, b) => a + b, 0) / arr.length;
-    const variance = arr.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / arr.length;
-    return Math.sqrt(variance);
-  },
-  arrayVariance: function(arr) {
-    if (!arr || arr.length === 0) return null;
-    const mean = arr.reduce((a, b) => a + b, 0) / arr.length;
-    return arr.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / arr.length;
-  },
-  arrayCovariance: function(arr1, arr2) {
-    if (!arr1 || !arr2 || arr1.length === 0 || arr1.length !== arr2.length) return null;
-    const mean1 = arr1.reduce((a, b) => a + b, 0) / arr1.length;
-    const mean2 = arr2.reduce((a, b) => a + b, 0) / arr2.length;
-    let cov = 0;
-    for (let i = 0; i < arr1.length; i++) {
-      cov += (arr1[i] - mean1) * (arr2[i] - mean2);
-    }
-    return cov / arr1.length;
-  },
-  mode: function(arr) {
-    if (!arr || arr.length === 0) return null;
-    const counts = new Map();
-    let maxCount = 0;
-    let modeVal = arr[0];
-    for (const val of arr) {
-      const c = (counts.get(val) || 0) + 1;
-      counts.set(val, c);
-      if (c > maxCount) {
-        maxCount = c;
-        modeVal = val;
-      }
-    }
-    return modeVal;
-  },
-  strLength: function(str) {
-    return str ? str.length : 0;
-  },
-  strSubstring: function(str, from, to) {
-    return str ? str.substring(from, to) : '';
-  },
-  strConcat: function(...args) {
-    return args.join('');
-  },
-  strContains: function(str, substring) {
-    return str ? str.includes(substring) : false;
-  },
-  strStartsWith: function(str, prefix) {
-    return str ? str.startsWith(prefix) : false;
-  },
-  strEndsWith: function(str, suffix) {
-    return str ? str.endsWith(suffix) : false;
-  },
-  strReplace: function(str, from, to) {
-    return str ? str.replace(from, to) : '';
-  },
-  strReplaceAll: function(str, from, to) {
-    return str ? str.split(from).join(to) : '';
-  },
-  strLower: function(str) {
-    return str ? str.toLowerCase() : '';
-  },
-  strUpper: function(str) {
-    return str ? str.toUpperCase() : '';
-  },
-  strToNumber: function(str) {
-    return str ? parseFloat(str) : 0;
-  },
-  strToString: function(value) {
-    return String(value);
-  },
-  strSplit: function(str, delimiter) {
-    return str ? str.split(delimiter) : [];
-  },
-  strMatch: function(str, regex) {
-    const match = str.match(new RegExp(regex));
-    return match ? match[0] : '';
-  },
-  strPos: function(str, substring) {
-    return str ? str.indexOf(substring) : -1;
-  },
-  strRPos: function(str, substring) {
-    return str ? str.lastIndexOf(substring) : -1;
-  },
-  strRemove: function(str, from, to) {
-    return str ? str.substring(0, from) + str.substring(to) : '';
-  },
-  strReverse: function(str) {
-    return str ? str.split('').reverse().join('') : '';
-  },
-  strFormat: function(formatStr, ...args) {
-    if (!formatStr) return '';
-    return formatStr.replace(/\{(\d+)\}/g, (match, idx) => {
-      const i = parseInt(idx, 10);
-      return i < args.length ? String(args[i]) : match;
-    });
-  },
-  input: function(defval, title, tooltip, inline, group) {
-    return defval;
-  },
-  inputInt: function(defval = 0, title, minval, maxval, step, tooltip, inline, group) {
-    return defval;
-  },
-  inputFloat: function(defval = 0.0, title, minval, maxval, step, tooltip, inline, group) {
-    return defval;
-  },
-  inputBool: function(defval = false, title, tooltip, inline, group) {
-    return defval;
-  },
-  inputString: function(defval = '', title, options, tooltip, inline, group) {
-    return defval;
-  },
-  inputSource: function(defval = null, title, tooltip, inline, group) {
-    return defval;
-  },
-  inputColor: function(defval = '#000000', title, tooltip, inline, group) {
-    return defval;
-  },
-  inputTime: function(defval = 0, title, tooltip, inline, group) {
-    return defval;
-  },
-  mathSign: function(value) {
-    return Math.sign(value);
-  },
-  mathAvg: function(...args) {
-    const valid = args.filter(v => v !== null && v !== undefined && !isNaN(v));
-    return valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : null;
-  },
-  mathSum: function(series, length) {
-    if (!series || series.length < length) return null;
-    return series.slice(-length).reduce((a, b) => a + b, 0);
-  },
-  mathRandom: function(min = 0, max = 1) {
-    return min + Math.random() * (max - min);
-  },
-  mathTodegrees: function(radians) {
-    return radians * (180 / Math.PI);
-  },
-  mathToradians: function(degrees) {
-    return degrees * (Math.PI / 180);
-  },
-  colorT: function(color, transparency) {
-    if (transparency !== undefined) {
-      return { color, transparency };
-    }
-    if (color && typeof color === 'object' && 'transparency' in color) {
-      return color.transparency;
-    }
-    return 0;
-  },
-  tableCellSetText: function(table, column, row, text) {
-    return null;
-  },
-  tableCellSetBgcolor: function(table, column, row, bgcolor) {
-    return null;
-  },
-  tableMergeCells: function(table, startColumn, startRow, endColumn, endRow) {
-    return null;
-  },
-  tableDelete: function(table) {
-    return null;
-  },
-  tableClear: function(table, startColumn, startRow, endColumn, endRow) {
-    return null;
-  },
-  maxBarsBack: function(series, length) {
-    return null;
-  },
-  pi: 3.141592653589793,
-  e: 2.718281828459045,
-  true: true,
-  false: false,
-  ticker: "AAPL",
-  tickerid: "NASDAQ:AAPL",
-  syminfo: function(type) {
-    const info = { ticker: 'AAPL', tickerid: 'NASDAQ:AAPL', prefix: 'NASDAQ', root: 'AAPL', suffix: '' };
-    return info[type] || '';
-  },
-  timenow: 1782784152425,
-  barstate: "LAST",
-  dividends: {},
-  splits: {},
-  earnings: {},
-  volume: 0,
-  open: 0,
-  high: 0,
-  low: 0,
-  close: 0,
-  pivothigh: function(_leftBars, _rightBars) {
-    return null;
-  },
-  pivotlow: function(_leftBars, _rightBars) {
-    return null;
-  },
-  tr: function(high, low, close) {
-    // Handles both the boolean shorthand ta.tr(true) and explicit high/low/close arguments
-    if (typeof high === 'boolean') {
-      const H = globalThis.high;
-      const L = globalThis.low;
-      const C = globalThis.close;
-      if (!Array.isArray(H) || !Array.isArray(L) || !Array.isArray(C) || C.length < 2) return null;
-      const i = C.length - 1;
-      const prevClose = C[i - 1];
-      return Math.max(H[i] - L[i], Math.abs(H[i] - prevClose), Math.abs(L[i] - prevClose));
-    }
-
-    // When arrays are passed, compute true range from the last bar using the previous close
-    if (Array.isArray(close)) {
-      const prevClose = close[close.length - 2] || close[0];
-      const currHigh = Array.isArray(high) ? high[high.length - 1] : high;
-      const currLow = Array.isArray(low) ? low[low.length - 1] : low;
-      const currClose = close[close.length - 1];
-      return Math.max(currHigh - currLow, Math.abs(currHigh - prevClose), Math.abs(currLow - prevClose));
-    }
-
-    return Math.max(high - low, Math.abs(high - close), Math.abs(low - close));
-  },
-  arrayFirst: function(arr) {
-    if (!arr || arr.length === 0) return null;
-    return arr[0];
-  },
-  arrayLast: function(arr) {
-    if (!arr || arr.length === 0) return null;
-    return arr[arr.length - 1];
-  },
-  arrayJoin: function(arr, separator = ',') {
-    if (!arr) return '';
-    return arr.join(separator);
-  },
-  arrayConcat: function(arr1, arr2) {
-    if (!arr1) return arr2 || [];
-    if (!arr2) return arr1;
-    return this.__decArr(arr1.concat(arr2));
-  },
-  arrayCopy: function(arr) {
-    if (!arr) return this.__decArr([]);
-    return this.__decArr([...arr]);
-  },
-  arrayBinarySearch: function(arr, value) {
-    if (!arr || arr.length === 0) return -1;
-    let lo = 0, hi = arr.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      if (arr[mid] === value) return mid;
-      if (arr[mid] < value) lo = mid + 1;
-      else hi = mid - 1;
-    }
-    return -1;
-  },
-  arrayRange: function(arr) {
-    if (!arr || arr.length === 0) return 0;
-    return Math.max(...arr) - Math.min(...arr);
-  },
-  arrayMedian: function(arr) {
-    if (!arr || arr.length === 0) return null;
-    const sorted = [...arr].sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  },
-  arrayMode: function(arr) {
-    if (!arr || arr.length === 0) return null;
-    const freq = {};
-    let maxCount = 0;
-    let mode = arr[0];
-    for (const v of arr) {
-      freq[v] = (freq[v] || 0) + 1;
-      if (freq[v] > maxCount) { maxCount = freq[v]; mode = v; }
-    }
-    return mode;
-  },
-  arrayPercentile: function(arr, percentile) {
-    if (!arr || arr.length === 0) return null;
-    const sorted = [...arr].sort((a, b) => a - b);
-    const idx = (percentile / 100) * (sorted.length - 1);
-    const lo = Math.floor(idx);
-    const hi = Math.ceil(idx);
-    if (lo === hi) return sorted[lo];
-    return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
-  },
-  arrayPercentileLinearInterpolation: function(arr, percentile) {
-    return builtins.get('arrayPercentile')(arr, percentile);
-  },
-  arrayPercentileNearestRank: function(arr, percentile) {
-    if (!arr || arr.length === 0) return null;
-    const sorted = [...arr].sort((a, b) => a - b);
-    const idx = Math.ceil((percentile / 100) * sorted.length) - 1;
-    return sorted[Math.max(0, idx)];
-  },
-  arrayAbs: function(arr) {
-    if (!arr) return [];
-    return arr.map(v => Math.abs(v));
-  },
-  arrayEvery: function(arr, callback) {
-    if (!arr) return false;
-    return arr.every(callback);
-  },
-  arraySome: function(arr, callback) {
-    if (!arr) return false;
-    return arr.some(callback);
-  },
-  requestFinancial: function() {
-    return null;
-  },
-};
-
-
-const builtins = new Map(Object.entries(pinescript));
-
-
-globalThis.__pineRuntime = globalThis.__pineRuntime || { plots: [], plotshapes: [], alerts: [] };
-
-globalThis.pinescript = pinescript;
-
-
-pinescript.strategy.long = pinescript.strategyLong();
-
-pinescript.strategy.short = pinescript.strategyShort();
-
-
-globalThis.input = globalThis.input || {};
-
-globalThis.input.timeframe = globalThis.input.timeframe || ((defval) => defval);
-
-
-globalThis.array = globalThis.array || {
-
-  from: (...items) => pinescript.__decArr(items),
-
-  size: (arr) => pinescript.arraySize(arr),
-
-  get: (arr, i) => pinescript.arrayGet(arr, i),
-
-  set: (arr, i, v) => pinescript.arraySet(arr, i, v),
-
-  push: (arr, v) => pinescript.arrayPush(arr, v),
-
-  pop: (arr) => pinescript.arrayPop(arr),
-
-  unshift: (arr, v) => pinescript.arrayUnshift(arr, v),
-
-  shift: (arr) => pinescript.arrayShift(arr),
-
-  clear: (arr) => pinescript.arrayClear(arr),
-
-  remove: (arr, i) => pinescript.arrayRemove(arr, i),
-
-};
-
-
-globalThis.hline = globalThis.hline || { style_dotted: "style_dotted", style_solid: "style_solid" };
-
-
-class SeriesArray extends Array {
-
-  valueOf() { return this.length ? this[this.length - 1] : NaN; }
-
-  toString() { return String(this.valueOf()); }
-
-}
-
-pinescript.asSeries = function(v) {
-
-  if (v === null || v === undefined) return v;
-
-  if (v instanceof SeriesArray) return v;
-
-  if (Array.isArray(v)) return Object.setPrototypeOf(v, SeriesArray.prototype);
-
-  return v;
-
-};
-
-
-globalThis.timeframe = globalThis.timeframe || { period: "D" };
-
-pinescript._parseTimeframeMs = function(tf) {
-
-  if (tf === null || tf === undefined) return null;
-
-  const s = String(tf).trim().toUpperCase();
-
-  if (/^\d+$/.test(s)) return parseInt(s, 10) * 60 * 1000;
-
-  if (s.endsWith("S")) return parseInt(s.slice(0, -1), 10) * 1000;
-
-  if (s.endsWith("H")) return parseInt(s.slice(0, -1), 10) * 60 * 60 * 1000;
-
-  if (s === "D") return 24 * 60 * 60 * 1000;
-
-  if (s === "W") return 7 * 24 * 60 * 60 * 1000;
-
-  if (s === "M") return 30 * 24 * 60 * 60 * 1000;
-
-  return null;
-
-};
-
-
-pinescript.requestSecurity = function(symbol, tf, series, opts) {
-
-  const timeSeries = globalThis.time;
-
-  if (!Array.isArray(timeSeries) || !Array.isArray(series)) return series;
-
-  const ms = pinescript._parseTimeframeMs(tf);
-
-  if (!ms) return series;
-
-  const lookahead = opts?.lookahead ?? false;
-
-  const gaps = opts?.gaps ?? false;
-
-  const out = [];
-
-  let bucket = null;
-
-  let bucketVal = null;
-
-  for (let i = 0; i < timeSeries.length; i++) {
-
-    const t = timeSeries[i];
-
-    const b = Math.floor(t / ms);
-
-    if (bucket === null) { bucket = b; bucketVal = series[i]; }
-
-    if (b !== bucket) { bucket = b; bucketVal = series[i]; } else { bucketVal = series[i]; }
-
-    if (lookahead) out.push(bucketVal); else out.push(gaps ? null : bucketVal);
-
-  }
-
-  return pinescript.asSeries(out);
-
-};
-
-
-globalThis.request = globalThis.request || {
-
-  security: function(symbol, tf, series, opts) { return pinescript.requestSecurity(symbol, tf, series, opts); },
-
-  financial: function() { return null; }
-
-};
-
-
-globalThis.barmerge = globalThis.barmerge || {
-
-  gaps_off: false,
-
-  gaps_on: true,
-
-  lookahead_off: false,
-
-  lookahead_on: true,
-
-};
-
-
-function __pineNS(real) {
-
-  const base = real || {};
-
-  return new Proxy(base, {
-
-    get(target, key) {
-
-      if (key in target) return target[key];
-
-      if (typeof key === "symbol") return target[key];
-
-      // Unknown member: usable as a value (null), a constant, or a no-op function.
-
-      const noop = function() { return null; };
-
-      noop.toString = () => "";
-
-      return noop;
-
-    }
-
-  });
-
-}
-
-globalThis.ta = globalThis.ta || __pineNS({});
-
-globalThis.math = globalThis.math || __pineNS({ pi: Math.PI, e: Math.E, phi: 1.618033988749895, rphi: 0.618033988749895 });
-
-globalThis.chart = globalThis.chart || __pineNS({ point: __pineNS({}), bg_color: null, fg_color: null });
-
-globalThis.line = globalThis.line || __pineNS({ style_solid: "solid", style_dashed: "dashed", style_dotted: "dotted" });
-
-globalThis.box = globalThis.box || __pineNS({});
-
-globalThis.color = globalThis.color || __pineNS(Object.assign(function(c) { return c; }, { new: function(c, t) { return c; }, rgb: function(r, g, b, t) { return "#rgb(" + [r, g, b].join(",") + ")"; }, from_gradient: function(v, lo, hi, c1, c2) { return c1; }, r: function() { return 0; }, g: function() { return 0; }, b: function() { return 0; }, t: function() { return 0; }, aqua: "#00BCD4", black: "#363A45", blue: "#2962FF", fuchsia: "#E040FB", gray: "#787B86", green: "#4CAF50", lime: "#00E676", maroon: "#880E4F", navy: "#311B92", olive: "#808000", orange: "#FF9800", purple: "#9C27B0", red: "#FF5252", silver: "#B2B5BE", teal: "#00897B", white: "#FFFFFF", yellow: "#FFEB3B" }));
-
-globalThis.label = globalThis.label || __pineNS({ style_label_down: "label_down", style_label_up: "label_up", style_none: "none" });
-
-globalThis.polyline = globalThis.polyline || __pineNS({});
-
-globalThis.linefill = globalThis.linefill || __pineNS({});
-
-globalThis.matrix = globalThis.matrix || __pineNS({});
-
-globalThis.map = globalThis.map || __pineNS({});
-
-globalThis.session = globalThis.session || __pineNS({ regular: "regular", extended: "extended" });
-
-globalThis.ticker = globalThis.ticker || __pineNS({});
-
-globalThis.dayofweek = globalThis.dayofweek || __pineNS(Object.assign(function(t) { return new Date(t != null ? t : (globalThis.time || 0)).getUTCDay() + 1; }, { sunday: 1, monday: 2, tuesday: 3, wednesday: 4, thursday: 5, friday: 6, saturday: 7 }));
-
-globalThis.timeframe = __pineNS(Object.assign(globalThis.timeframe || {}, { period: (globalThis.timeframe && globalThis.timeframe.period) || "D", isintraday: false, isdaily: true, multiplier: 1 }));
-
-globalThis.request = __pineNS(globalThis.request || {});
-
-globalThis.input = __pineNS(globalThis.input || {});
-
-globalThis.adjustment = globalThis.adjustment || __pineNS({});
-
-globalThis.earnings = globalThis.earnings || __pineNS({});
-
-globalThis.dividends = globalThis.dividends || __pineNS({});
-
-globalThis.splits = globalThis.splits || __pineNS({});
-
-globalThis.currency = globalThis.currency || __pineNS({});
-
-globalThis.display = globalThis.display || __pineNS({ none: "none", all: "all", pane: "pane", data_window: "data_window", status_line: "status_line", price_scale: "price_scale" });
-
-globalThis.format = globalThis.format || __pineNS({ price: "price", volume: "volume", percent: "percent", mintick: "mintick", inherit: "inherit" });
-
-globalThis.scale = globalThis.scale || __pineNS({ left: "left", right: "right", none: "none" });
-
-globalThis.font = globalThis.font || __pineNS({ family_default: "default", family_monospace: "monospace" });
-
-globalThis.xloc = globalThis.xloc || __pineNS({ bar_index: "bar_index", bar_time: "bar_time" });
-
-globalThis.yloc = globalThis.yloc || __pineNS({ price: "price", abovebar: "abovebar", belowbar: "belowbar" });
-
-globalThis.extend = globalThis.extend || __pineNS({ none: "none", left: "left", right: "right", both: "both" });
-
-globalThis.order = globalThis.order || __pineNS({ ascending: "ascending", descending: "descending" });
-
-globalThis.alert = globalThis.alert || Object.assign(function() { return null; }, { freq_once_per_bar: "once_per_bar", freq_once_per_bar_close: "once_per_bar_close", freq_all: "all" });
-
-globalThis.dayofmonth = globalThis.dayofmonth || function(t) { return new Date(t || 0).getUTCDate(); };
-
-globalThis.plot = globalThis.plot || __pineNS({ style_line: "line", style_linebr: "linebr", style_stepline: "stepline", style_histogram: "histogram", style_cross: "cross", style_area: "area", style_areabr: "areabr", style_columns: "columns", style_circles: "circles" });
-
-globalThis.int = globalThis.int || function(x) { return x == null ? null : Math.trunc(Number(x)); };
-
-globalThis.float = globalThis.float || function(x) { return x == null ? null : Number(x); };
-
-globalThis.bool = globalThis.bool || function(x) { return Boolean(x); };
-
-globalThis.string = globalThis.string || function(x) { return x == null ? null : String(x); };
-
-globalThis.str = globalThis.str || __pineNS({});
-
-pinescript.math = globalThis.math;
-
-pinescript.ta = globalThis.ta;
-
-pinescript.str = globalThis.str;
-
-pinescript.array = __pineNS(globalThis.array);
-
-
-pinescript.color = {
-
-  hex: function(s) {
-
-    if (typeof s !== "string" || s[0] !== "#") return { r: 0, g: 0, b: 0, a: 255 };
-
-    const hex = s.slice(1);
-
-    const hasAlpha = hex.length === 8;
-
-    const r = parseInt(hex.slice(0, 2), 16) || 0;
-
-    const g = parseInt(hex.slice(2, 4), 16) || 0;
-
-    const b = parseInt(hex.slice(4, 6), 16) || 0;
-
-    const a = hasAlpha ? (parseInt(hex.slice(6, 8), 16) || 255) : 255;
-
-    return { r, g, b, a };
-
-  },
-
-  from_gradient: function(value, min, max, color1, color2) {
-
-    const c1 = color1 || { r: 0, g: 0, b: 0, a: 255 };
-
-    const c2 = color2 || { r: 255, g: 255, b: 255, a: 255 };
-
-    if (value === null || value === undefined || min === null || min === undefined || max === null || max === undefined) return c1;
-
-    const denom = (max - min);
-
-    const t = denom === 0 ? 0 : Math.max(0, Math.min(1, (value - min) / denom));
-
-    const lerp = (a, b) => Math.round(a + (b - a) * t);
-
-    return { r: lerp(c1.r ?? 0, c2.r ?? 0), g: lerp(c1.g ?? 0, c2.g ?? 0), b: lerp(c1.b ?? 0, c2.b ?? 0), a: lerp(c1.a ?? 255, c2.a ?? 255) };
-
-  },
-
-  rgb: function(r, g, b, a) { return { r, g, b, a: a ?? 255 }; },
-
-  new: function(c, transp) { return { ...(c || {}), transp: transp ?? 0 }; },
-
-  r: function(c) { return c?.r ?? 0; },
-
-  g: function(c) { return c?.g ?? 0; },
-
-  b: function(c) { return c?.b ?? 0; },
-
-  red: { r: 255, g: 0, b: 0, a: 255 },
-
-  green: { r: 0, g: 255, b: 0, a: 255 },
-
-  blue: { r: 0, g: 0, b: 255, a: 255 },
-
-  gray: { r: 128, g: 128, b: 128, a: 255 },
-
-};
-
-
-pinescript.size = { small: "small", normal: "normal", large: "large" };
-
-pinescript.shape = { triangleup: "triangleup", triangledown: "triangledown", circle: "circle", square: "square" };
-
-pinescript.location = { belowbar: "belowbar", abovebar: "abovebar" };
-
-pinescript.position = { top_right: "top_right", top_left: "top_left", bottom_right: "bottom_right", bottom_left: "bottom_left" };
-
-pinescript.text = { align_center: "center" };
-
-
-pinescript.table = {
-
-  new: function(position, columns, rows, opts) { return pinescript.__decDraw({ position, columns, rows, opts: opts || {}, cells: [] }); },
-
-  cell: function(table, column, row, text, opts) {
-
-    if (!table) return null;
-
-    table.cells.push({ column, row, text, opts: opts || {} });
-
-    return null;
-
-  }
-
-};
-
-
-// Script input parameters and their defaults
-
-
-// The transpiled script logic, called once per bar
-
-function main() {
-
-  globalThis.__pineState = globalThis.__pineState || {};
-  const state = globalThis.__pineState["main"] = globalThis.__pineState["main"] || {};
-  open = pinescript.asSeries(globalThis.open);
-  high = pinescript.asSeries(globalThis.high);
-  low = pinescript.asSeries(globalThis.low);
-  close = pinescript.asSeries(globalThis.close);
-  volume = pinescript.asSeries(globalThis.volume);
-  time = pinescript.asSeries(globalThis.time);
-  null;
-  // Study: Manias, Panics and Crashes
-  // Options: {"shorttitle":"MPC","overlay":false,"max_labels_count":500}
-  var color_green_bright = pinescript.color.hex("#00ff00");
-  var color_green_soft = pinescript.color.hex("#26a69a");
-  var color_yellow_bright = pinescript.color.hex("#ffd700");
-  var color_orange_alert = pinescript.color.hex("#ff6b35");
-  var color_red_danger = pinescript.color.hex("#ff1744");
-  var color_purple_composite = pinescript.color.hex("#ab47bc");
-  var color_gray_neutral = pinescript.color.hex("#78909c");
-  var color_dark_bg = pinescript.color.hex("#1e1e1e");
-  var display_mode = pinescript.inputString("Smoothed All Lines", "Display Mode", ({ options: ["Smoothed All Lines", "Single Dominant Line", "Both"], group: "Display" }));
-  var smooth_period = pinescript.inputInt(3, "Smoothing Period", ({ minval: 1, maxval: 20, group: "Display" }));
-  var show_zones = pinescript.inputBool(true, "Show Background Phase Zones", ({ group: "Display" }));
-  var show_phase_labels = pinescript.inputBool(true, "Show Phase Change Labels", ({ group: "Display" }));
-  var show_historical_context = pinescript.inputBool(true, "Show Historical Context", ({ group: "Display" }));
-  var dashboard_position = pinescript.inputString("Top Right", "Dashboard Position", ({ options: ["Top Left", "Top Center", "Top Right", "Middle Left", "Middle Right", "Bottom Left", "Bottom Right"], group: "Dashboard" }));
-  var dashboard_size = pinescript.inputString("Normal", "Dashboard Size", ({ options: ["Small", "Normal", "Large", "Extra Large"], group: "Dashboard" }));
-  var show_components = pinescript.inputBool(true, "Show Component Health Panel", ({ group: "Dashboard" }));
-  var show_action_hints = pinescript.inputBool(true, "Show Action Guidance", ({ group: "Dashboard" }));
-  var mania_threshold = pinescript.inputInt(75, "Mania Alert Threshold", ({ minval: 0, maxval: 100, group: "Alert Thresholds" }));
-  var panic_threshold = pinescript.inputInt(60, "Panic Alert Threshold", ({ minval: 0, maxval: 100, group: "Alert Thresholds" }));
-  var crash_threshold = pinescript.inputInt(70, "Crash Alert Threshold", ({ minval: 0, maxval: 100, group: "Alert Thresholds" }));
-  var ma_period = pinescript.inputInt(200, "Long-term MA Period", ({ minval: 50, maxval: 300, group: "Technical Parameters" }));
-  var rsi_period = pinescript.inputInt(14, "RSI Period", ({ minval: 5, maxval: 30, group: "Technical Parameters" }));
-  var vol_period = pinescript.inputInt(20, "Volume Average Period", ({ minval: 10, maxval: 50, group: "Technical Parameters" }));
-  var show_credit = pinescript.inputBool(true, "Include Credit Risk Indicators", ({ group: "Components" }));
-  var show_breadth = pinescript.inputBool(true, "Include Market Breadth", ({ group: "Components" }));
-  var show_vix = pinescript.inputBool(true, "Include VIX Analysis", ({ group: "Components" }));
-  var vix = (show_vix ? pinescript.requestSecurity("TVC:VIX", timeframe.period, close) : null);
-  var vix_5 = (show_vix ? pinescript.requestSecurity("TVC:VIX", timeframe.period, pinescript.hist(0, close, 5)) : null);
-  var hyg = (show_credit ? pinescript.requestSecurity("AMEX:HYG", timeframe.period, close) : null);
-  var lqd = (show_credit ? pinescript.requestSecurity("AMEX:LQD", timeframe.period, close) : null);
-  var tlt = (show_credit ? pinescript.requestSecurity("NASDAQ:TLT", timeframe.period, close) : null);
-  var xlf = (show_credit ? pinescript.requestSecurity("AMEX:XLF", timeframe.period, close) : null);
-  var spy = (show_credit ? pinescript.requestSecurity("AMEX:SPY", timeframe.period, close) : null);
-  var adv_dec = (show_breadth ? pinescript.requestSecurity("INDEX:ADDN", timeframe.period, close) : null);
-  var hyg_lqd_ratio = (((show_credit && !pinescript.na(hyg)) && !pinescript.na(lqd)) ? (lqd / hyg) : null);
-  var hyg_lqd_spread = hyg_lqd_ratio;
-  var hyg_lqd_baseline = pinescript.sma(pinescript.series(1, hyg_lqd_spread), 60);
-  var hyg_lqd_stress = (((show_credit && !pinescript.na(hyg_lqd_spread)) && !pinescript.na(hyg_lqd_baseline)) ? (((hyg_lqd_spread - hyg_lqd_baseline) / hyg_lqd_baseline) * 100) : 0);
-  var tlt_spy_ratio = (((show_credit && !pinescript.na(tlt)) && !pinescript.na(spy)) ? (tlt / spy) : null);
-  var tlt_spy_baseline = pinescript.sma(pinescript.series(2, tlt_spy_ratio), 60);
-  var tlt_spy_flight = (((show_credit && !pinescript.na(tlt_spy_ratio)) && !pinescript.na(tlt_spy_baseline)) ? (((tlt_spy_ratio - tlt_spy_baseline) / tlt_spy_baseline) * 100) : 0);
-  var xlf_spy_ratio = (((show_credit && !pinescript.na(xlf)) && !pinescript.na(spy)) ? (xlf / spy) : null);
-  var xlf_spy_baseline = pinescript.sma(pinescript.series(3, xlf_spy_ratio), 60);
-  var xlf_spy_weakness = (((show_credit && !pinescript.na(xlf_spy_ratio)) && !pinescript.na(xlf_spy_baseline)) ? (((xlf_spy_baseline - xlf_spy_ratio) / xlf_spy_baseline) * 100) : 0);
-  var credit_stress_raw = (show_credit ? (((hyg_lqd_stress * 0.4) + (tlt_spy_flight * 0.3)) + (xlf_spy_weakness * 0.3)) : 0);
-  var credit_stress = pinescript.max(0, pinescript.min(100, (credit_stress_raw * 5)));
-  var ma_long = pinescript.sma(pinescript.series(4, close), ma_period);
-  var price_deviation = (((close - ma_long) / ma_long) * 100);
-  var rsi = pinescript.rsi(pinescript.series(5, close), rsi_period);
-  var rsi_overbought_days = pinescript.barssince(pinescript.series(6, (rsi < 70)));
-  var rsi_oversold = (rsi < 30);
-  var roc = pinescript.roc(pinescript.series(7, close), 20);
-  var roc_ma = pinescript.sma(pinescript.series(8, roc), 20);
-  var roc_accelerating = (roc > roc_ma);
-  var vol_avg = pinescript.sma(pinescript.series(9, volume), vol_period);
-  var vol_spike = (volume / vol_avg);
-  var high_vol_down = ((vol_spike > 1.5) && (close < open));
-  var [macd_line, signal_line, ] = pinescript.unpack(pinescript.macd(close, 12, 26, 9), 3);
-  var macd_bearish = pinescript.crossunder(pinescript.series(10, macd_line), pinescript.series(11, signal_line));
-  var vix_spike = (((show_vix && !pinescript.na(vix)) && !pinescript.na(vix_5)) ? ((vix > (vix_5 * 1.3)) || (vix > 25)) : false);
-  var vix_extreme = ((show_vix && !pinescript.na(vix)) ? (vix > 40) : false);
-  var vix_low = ((show_vix && !pinescript.na(vix)) ? (vix < 20) : false);
-  var peak_20 = pinescript.highest(pinescript.series(12, close), 20);
-  var peak_60 = pinescript.highest(pinescript.series(13, close), 60);
-  var decline_20 = (((close - peak_20) / peak_20) * 100);
-  var decline_60 = (((close - peak_60) / peak_60) * 100);
-  var price_above_50ma = (close > pinescript.sma(pinescript.series(14, close), 50));
-  var breadth_proxy = (show_breadth ? (pinescript.sma(pinescript.series(15, (price_above_50ma ? 1 : 0)), 20) * 100) : 50);
-  var correlation_proxy = (pinescript.abs(pinescript.ta.correlation(close, ma_long, 20)) * 100);
-  var mania_price = ((price_deviation > 15) ? 25 : ((price_deviation > 10) ? 15 : 0));
-  var mania_rsi = (((rsi > 70) && (rsi_overbought_days > 10)) ? 25 : ((rsi > 70) ? 15 : 0));
-  var mania_breadth = ((breadth_proxy > 60) ? 20 : ((breadth_proxy > 50) ? 10 : 0));
-  var mania_vix = (vix_low ? 15 : 0);
-  var mania_momentum = ((roc_accelerating && (roc > 0)) ? 15 : 0);
-  var mania_score_raw = ((((mania_price + mania_rsi) + mania_breadth) + mania_vix) + mania_momentum);
-  var panic_decline = (((decline_20 < -5) && (decline_20 > -15)) ? 20 : 0);
-  var panic_vix_spike = (vix_spike ? 20 : 0);
-  var panic_volume = (high_vol_down ? 15 : 0);
-  var panic_breadth = ((breadth_proxy < 40) ? 15 : 0);
-  var panic_credit = ((credit_stress > 30) ? 15 : 0);
-  var panic_momentum = (macd_bearish ? 15 : 0);
-  var panic_score_raw = (((((panic_decline + panic_vix_spike) + panic_volume) + panic_breadth) + panic_credit) + panic_momentum);
-  var crash_extreme_decline = ((decline_60 < -15) ? 25 : ((decline_60 < -10) ? 15 : 0));
-  var crash_vix_extreme = (vix_extreme ? 20 : 0);
-  var crash_volume_climax = (((vol_spike > 2) && (close < open)) ? 15 : 0);
-  var crash_breadth_collapse = ((breadth_proxy < 20) ? 15 : 0);
-  var crash_correlation = ((correlation_proxy > 80) ? 15 : 0);
-  var crash_credit_freeze = ((credit_stress > 60) ? 10 : 0);
-  var crash_score_raw = (((((crash_extreme_decline + crash_vix_extreme) + crash_volume_climax) + crash_breadth_collapse) + crash_correlation) + crash_credit_freeze);
-  var mania_score = pinescript.sma(pinescript.series(16, mania_score_raw), smooth_period);
-  var panic_score = pinescript.sma(pinescript.series(17, panic_score_raw), smooth_period);
-  var crash_score = pinescript.sma(pinescript.series(18, crash_score_raw), smooth_period);
-  var composite_risk = pinescript.max(mania_score, pinescript.max(panic_score, crash_score));
-  if (state.phase === undefined) state.phase = "NORMAL";
-  if (state.phase_color === undefined) state.phase_color = color_green_soft;
-  if (state.phase_start_bar === undefined) state.phase_start_bar = null;
-  var new_phase = "NORMAL";
-  if ((crash_score > crash_threshold)) {
-    new_phase = "CRASH";
-  } else {
-    if ((panic_score > panic_threshold)) {
-      new_phase = "PANIC";
-    } else {
-      if ((mania_score > mania_threshold)) {
-        new_phase = "MANIA";
-      }
-    }
-  }
-  var phase_changed = (new_phase !== state.phase);
-  if (phase_changed) {
-    state.phase = new_phase;
-    state.phase_start_bar = bar_index;
-  }
-  state.phase_color = ((state.phase === "CRASH") ? color_red_danger : ((state.phase === "PANIC") ? color_orange_alert : ((state.phase === "MANIA") ? color_yellow_bright : color_green_soft)));
-  var days_in_phase = (!pinescript.na(state.phase_start_bar) ? ((bar_index - state.phase_start_bar) + 1) : 0);
-  if (state.historical_context === undefined) state.historical_context = "";
-  if (show_historical_context) {
-    if ((state.phase === "CRASH")) {
-      if ((crash_score > 90)) {
-        state.historical_context = "Similar to: 2008 Crisis Peak";
-      } else {
-        if ((crash_score > 80)) {
-          state.historical_context = "Similar to: COVID-19 March 2020";
-        } else {
-          state.historical_context = "Similar to: Dec 2018 Selloff";
-        }
-      }
-    } else {
-      if ((state.phase === "PANIC")) {
-        if ((panic_score > 75)) {
-          state.historical_context = "Similar to: Pre-2020 Crash";
-        } else {
-          state.historical_context = "Similar to: Flash Crash";
-        }
-      } else {
-        if ((state.phase === "MANIA")) {
-          if ((mania_score > 85)) {
-            state.historical_context = "Similar to: Dot-Com Bubble 2000";
-          } else {
-            state.historical_context = "Similar to: Pre-2008 Peak";
-          }
-        } else {
-          state.historical_context = "Normal Market Conditions";
-        }
-      }
-    }
-  }
-  if (state.action_hint === undefined) state.action_hint = "";
-  if (show_action_hints) {
-    if ((state.phase === "CRASH")) {
-      state.action_hint = "🆘 CAPITULATION - Prepare to Buy Quality";
-    } else {
-      if ((state.phase === "PANIC")) {
-        state.action_hint = "⚠️ RAISE CASH - Avoid Buying Dips";
-      } else {
-        if ((state.phase === "MANIA")) {
-          state.action_hint = "⚠️ REDUCE EXPOSURE - Take Profits";
-        } else {
-          if ((composite_risk > 50)) {
-            state.action_hint = "⚡ ELEVATED RISK - Monitor Closely";
-          } else {
-            state.action_hint = "✅ NORMAL - Continue Regular Strategy";
-          }
-        }
-      }
-    }
-  }
-  var vix_status = ((show_vix && !pinescript.na(vix)) ? ((vix > 40) ? "🔴 EXTREME" : ((vix > 25) ? "🟠 HIGH" : ((vix < 20) ? "🟢 LOW" : "🟡 MODERATE"))) : "N/A");
-  var credit_status = (show_credit ? ((credit_stress > 70) ? "🔴 FREEZE" : ((credit_stress > 40) ? "🟠 STRESS" : ((credit_stress > 20) ? "🟡 ELEVATED" : "🟢 NORMAL"))) : "N/A");
-  var breadth_status = (show_breadth ? ((breadth_proxy < 20) ? "🔴 COLLAPSE" : ((breadth_proxy < 40) ? "🟠 WEAK" : ((breadth_proxy > 60) ? "🟢 STRONG" : "🟡 NEUTRAL"))) : "N/A");
-  var momentum_status = ((rsi > 70) ? "🔴 OVERBOUGHT" : ((rsi < 30) ? "🟢 OVERSOLD" : ((roc > 5) ? "🟢 BULLISH" : ((roc < -5) ? "🔴 BEARISH" : "🟡 NEUTRAL"))));
-  if (((show_phase_labels && phase_changed) && barstate.isconfirmed)) {
-    if ((state.phase !== "NORMAL")) {
-      var label_text = ((state.phase === "CRASH") ? "🔴 CRASH" : ((state.phase === "PANIC") ? "🟠 PANIC" : ((state.phase === "MANIA") ? "🟡 MANIA" : "")));
-      var label_color = ((state.phase === "CRASH") ? pinescript.color.new(color_red_danger, 0) : ((state.phase === "PANIC") ? pinescript.color.new(color_orange_alert, 0) : ((state.phase === "MANIA") ? pinescript.color.new(color_yellow_bright, 0) : null)));
-      if ((label_text !== "")) {
-        pinescript.labelNew(bar_index, composite_risk, label_text, ({ style: label.style_label_down, color: label_color, textcolor: pinescript.color.white, size: pinescript.size.large, textalign: pinescript.text.align_center }));
-      }
-    }
-  }
-  var show_all_lines = ((display_mode === "Smoothed All Lines") || (display_mode === "Both"));
-  var show_dominant_only = ((display_mode === "Single Dominant Line") || (display_mode === "Both"));
-  pinescript.plot((show_all_lines ? mania_score : null), ({ title: "Mania Score", color: pinescript.color.new(color_yellow_bright, 0), linewidth: 2 }));
-  pinescript.plot((show_all_lines ? panic_score : null), ({ title: "Panic Score", color: pinescript.color.new(color_orange_alert, 0), linewidth: 2 }));
-  pinescript.plot((show_all_lines ? crash_score : null), ({ title: "Crash Score", color: pinescript.color.new(color_red_danger, 0), linewidth: 2 }));
-  var dominant_color = ((state.phase === "CRASH") ? color_red_danger : ((state.phase === "PANIC") ? color_orange_alert : ((state.phase === "MANIA") ? color_yellow_bright : color_gray_neutral)));
-  pinescript.plot((show_dominant_only ? composite_risk : null), ({ title: "Dominant Risk", color: pinescript.color.new(dominant_color, 0), linewidth: 4, style: plot.style_line }));
-  var bg_color = (show_zones ? ((state.phase === "CRASH") ? pinescript.color.new(color_red_danger, 88) : ((state.phase === "PANIC") ? pinescript.color.new(color_orange_alert, 92) : ((state.phase === "MANIA") ? pinescript.color.new(color_yellow_bright, 94) : pinescript.color.new(color_green_soft, 96)))) : null);
-  pinescript.bgcolor(bg_color, ({ title: "Phase Background" }));
-  pinescript.hline(100, "Max", ({ color: pinescript.color.new(color_gray_neutral, 70), linestyle: hline.style_solid }));
-  pinescript.hline(crash_threshold, "Crash Threshold", ({ color: pinescript.color.new(color_red_danger, 50), linestyle: hline.style_dashed, linewidth: 2 }));
-  pinescript.hline(panic_threshold, "Panic Threshold", ({ color: pinescript.color.new(color_orange_alert, 50), linestyle: hline.style_dashed, linewidth: 2 }));
-  pinescript.hline(mania_threshold, "Mania Threshold", ({ color: pinescript.color.new(color_yellow_bright, 50), linestyle: hline.style_dashed, linewidth: 2 }));
-  pinescript.hline(0, "Min", ({ color: pinescript.color.new(color_gray_neutral, 70), linestyle: hline.style_solid }));
-  var h100 = pinescript.hline(100, ({ color: pinescript.color.new(pinescript.color.gray, 100) }));
-  var h85 = pinescript.hline(85, ({ color: pinescript.color.new(pinescript.color.gray, 100) }));
-  var h60 = pinescript.hline(60, ({ color: pinescript.color.new(pinescript.color.gray, 100) }));
-  var h30 = pinescript.hline(30, ({ color: pinescript.color.new(pinescript.color.gray, 100) }));
-  var h0 = pinescript.hline(0, ({ color: pinescript.color.new(pinescript.color.gray, 100) }));
-  pinescript.fill(h85, h100, ({ color: pinescript.color.new(color_red_danger, 92), title: "Extreme Risk" }));
-  pinescript.fill(h60, h85, ({ color: pinescript.color.new(color_orange_alert, 92), title: "High Risk" }));
-  pinescript.fill(h30, h60, ({ color: pinescript.color.new(color_yellow_bright, 95), title: "Elevated Risk" }));
-  pinescript.fill(h0, h30, ({ color: pinescript.color.new(color_green_soft, 95), title: "Normal" }));
-  if (state.h_position === undefined) state.h_position = pinescript.position.top_right;
-  if ((dashboard_position === "Top Left")) {
-    state.h_position = pinescript.position.top_left;
-  } else {
-    if ((dashboard_position === "Top Center")) {
-      state.h_position = pinescript.position.top_center;
-    } else {
-      if ((dashboard_position === "Top Right")) {
-        state.h_position = pinescript.position.top_right;
-      } else {
-        if ((dashboard_position === "Middle Left")) {
-          state.h_position = pinescript.position.middle_left;
-        } else {
-          if ((dashboard_position === "Middle Right")) {
-            state.h_position = pinescript.position.middle_right;
-          } else {
-            if ((dashboard_position === "Bottom Left")) {
-              state.h_position = pinescript.position.bottom_left;
-            } else {
-              if ((dashboard_position === "Bottom Right")) {
-                state.h_position = pinescript.position.bottom_right;
-              }
+          const c = 1 / Math.sqrt(t * t + 1), s = t * c;
+          for (const g of [a, v]) {
+            for (let k = 0; k < n; k++) {
+              const x = g[k][p], y = g[k][q];
+              g[k][p] = c * x - s * y;
+              g[k][q] = s * x + c * y;
             }
           }
+          for (let k = 0; k < n; k++) {
+            const x = a[p][k], y = a[q][k];
+            a[p][k] = c * x - s * y;
+            a[q][k] = s * x + c * y;
+          }
         }
       }
     }
+    const order = a.map((_, i) => i).sort((i, j) => a[j][j] - a[i][i]);
+    return { values: order.map((i) => a[i][i]), vectors: build(n, n, (r, c) => v[r][order[c]]) };
+  };
+  const zip = (a, b, f) =>
+    build(rows(a), cols(a), (i, j) => f(a.d[i][j], typeof b === 'number' ? b : b.d[i][j]));
+
+  $.matrix = {
+    new: (r = 0, c = 0, v = NaN) => build(r, c, () => v),
+    get: (m, i, j) => { cell(m, i, j); return m.d[i][j]; },
+    set: (m, i, j, v) => { cell(m, i, j); m.d[i][j] = v; },
+    rows,
+    columns: cols,
+    elements_count: (m) => rows(m) * cols(m),
+    row: (m, i) => m.d[i].slice(),
+    col: (m, j) => m.d.map((r) => r[j]),
+    add_row: (m, i = rows(m), values) => { m.d.splice(i, 0, values ? values.slice() : filled(cols(m))); },
+    add_col: (m, j = cols(m), values) => {
+      if (!rows(m)) { m.d = (values ?? []).map((v) => [v]); return; }
+      m.d.forEach((r, i) => r.splice(j, 0, values ? values[i] : NaN));
+    },
+    remove_row: (m, i = rows(m) - 1) => m.d.splice(i, 1)[0],
+    remove_col: (m, j = cols(m) - 1) => m.d.map((r) => r.splice(j, 1)[0]),
+    swap_rows: (m, i, j) => { [m.d[i], m.d[j]] = [m.d[j], m.d[i]]; },
+    swap_columns: (m, i, j) => { for (const r of m.d) [r[i], r[j]] = [r[j], r[i]]; },
+    fill: (m, v, fromRow = 0, toRow = rows(m), fromCol = 0, toCol = cols(m)) => {
+      for (let i = fromRow; i < toRow; i++) for (let j = fromCol; j < toCol; j++) m.d[i][j] = v;
+    },
+    copy: (m) => make(m.d.map((r) => r.slice())),
+    submatrix: (m, fromRow = 0, toRow = rows(m), fromCol = 0, toCol = cols(m)) =>
+      make(m.d.slice(fromRow, toRow).map((r) => r.slice(fromCol, toCol))),
+    reshape: (m, r, c) => { const f = flat(m); m.d = build(r, c, (i, j) => f[i * c + j]).d; },
+    reverse: (m) => { m.d.reverse().forEach((r) => r.reverse()); },
+    sort: (m, column = 0, order) => { m.d.sort((a, b) => compare(order)(a[column], b[column])); },
+    concat: (a, b) => { a.d.push(...b.d.map((r) => r.slice())); return a; },
+    sum: (a, b) => (b === undefined ? sum(flat(a)) : zip(a, b, (x, y) => x + y)),
+    diff: (a, b) => zip(a, b, (x, y) => x - y),
+    avg: (m) => avg(flat(m)),
+    min: (m) => array.min(flat(m)),
+    max: (m) => array.max(flat(m)),
+    median: (m) => array.median(flat(m)),
+    mode: (m) => array.mode(flat(m)),
+    transpose: (m) => build(cols(m), rows(m), (i, j) => m.d[j][i]),
+    mult: (a, b) => {
+      if (typeof b === 'number') return zip(a, b, (x, y) => x * y);
+      if (Array.isArray(b)) return a.d.map((r) => r.reduce((t, v, k) => t + v * b[k], 0));
+      return build(rows(a), cols(b), (i, j) => a.d[i].reduce((t, v, k) => t + v * b.d[k][j], 0));
+    },
+    det: (m) => eliminate(m).det,
+    inv: (m) => eliminate(m).inverse,
+    trace: (m) => m.d.reduce((t, r, i) => t + (r[i] ?? 0), 0),
+    eigenvalues: (m) => eigen(m).values,
+    eigenvectors: (m) => eigen(m).vectors,
+  };
+
+  // --- Drawings and tables --------------------------------------------------
+
+  // Named arguments to drawing functions arrive as one trailing marker object.
+  class Named { constructor(values) { Object.assign(this, values); } }
+  $.named = (values) => new Named(values);
+  const resolve = (args, signature) => {
+    const named = args[args.length - 1] instanceof Named ? args.pop() : {};
+    const out = {};
+    signature.forEach((name, i) => { out[name] = args[i] !== undefined ? args[i] : named[name]; });
+    return Object.assign(out, named);
+  };
+
+  const store = {};
+  const create = (kind, props) => {
+    const list = store[kind];
+    const object = { __kind: kind, ...props };
+    list.push(object);
+    // Pine discards the oldest drawings beyond the script's limit.
+    const limit = $.out.indicator?.[`max_${kind === 'box' ? 'boxe' : kind}s_count`] ?? 500;
+    if (list.length > limit) list.shift();
+    return object;
+  };
+  const drawing = (kind) => {
+    store[kind] = [];
+    const lib = {
+      delete: (o) => {
+        const i = store[kind].indexOf(o);
+        if (i >= 0) store[kind].splice(i, 1);
+      },
+      copy: (o) => (isNa(o) ? o : create(kind, { ...o })),
+    };
+    Object.defineProperty(lib, 'all', { get: () => store[kind].slice(), enumerable: true });
+    return lib;
+  };
+  // set_foo / get_foo for each property.
+  const accessors = (lib, props) => {
+    for (const p of props) {
+      lib[`set_${p}`] = (o, v) => { if (!isNa(o)) o[p] = v; };
+      lib[`get_${p}`] = (o) => (isNa(o) ? NaN : o[p]);
+    }
+  };
+  const setMany = (lib, name, props) => {
+    lib[name] = (o, ...values) => {
+      if (isNa(o)) return;
+      props.forEach((p, i) => { o[p] = values[i]; });
+    };
+  };
+  const isPoint = (v) => v?.__kind === 'point';
+  const x = (point, xloc) => (xloc === 'bar_time' ? point.time : point.index);
+
+  const line = drawing('line');
+  line.new = (...args) => {
+    const point = isPoint(args[0]);
+    const p = resolve(args, point
+      ? ['first_point', 'second_point', 'xloc', 'extend', 'color', 'style', 'width']
+      : ['x1', 'y1', 'x2', 'y2', 'xloc', 'extend', 'color', 'style', 'width']);
+    if (p.first_point) {
+      Object.assign(p, { x1: x(p.first_point, p.xloc), y1: p.first_point.price, x2: x(p.second_point, p.xloc), y2: p.second_point.price });
+      delete p.first_point;
+      delete p.second_point;
+    }
+    return create('line', p);
+  };
+  accessors(line, ['x1', 'y1', 'x2', 'y2', 'color', 'width', 'style', 'extend', 'xloc']);
+  setMany(line, 'set_xy1', ['x1', 'y1']);
+  setMany(line, 'set_xy2', ['x2', 'y2']);
+  line.set_first_point = (o, p) => { o.x1 = x(p, o.xloc); o.y1 = p.price; };
+  line.set_second_point = (o, p) => { o.x2 = x(p, o.xloc); o.y2 = p.price; };
+  line.get_price = (o, at) => (isNa(o) ? NaN : o.y1 + ((o.y2 - o.y1) * (at - o.x1)) / (o.x2 - o.x1));
+  Object.assign(line, {
+    style_solid: 'solid', style_dashed: 'dashed', style_dotted: 'dotted',
+    style_arrow_left: 'arrow_left', style_arrow_right: 'arrow_right', style_arrow_both: 'arrow_both',
+  });
+  $.line = line;
+
+  const box = drawing('box');
+  const boxProps = ['left', 'top', 'right', 'bottom', 'border_color', 'border_width', 'border_style', 'extend', 'xloc', 'bgcolor',
+    'text', 'text_size', 'text_color', 'text_halign', 'text_valign', 'text_wrap', 'text_font_family', 'text_formatting'];
+  box.new = (...args) => {
+    const point = isPoint(args[0]);
+    const p = resolve(args, point ? ['top_left', 'bottom_right', ...boxProps.slice(4)] : boxProps);
+    if (p.top_left) {
+      Object.assign(p, { left: x(p.top_left, p.xloc), top: p.top_left.price, right: x(p.bottom_right, p.xloc), bottom: p.bottom_right.price });
+      delete p.top_left;
+      delete p.bottom_right;
+    }
+    return create('box', p);
+  };
+  accessors(box, boxProps);
+  setMany(box, 'set_lefttop', ['left', 'top']);
+  setMany(box, 'set_rightbottom', ['right', 'bottom']);
+  box.set_top_left_point = (o, p) => { o.left = x(p, o.xloc); o.top = p.price; };
+  box.set_bottom_right_point = (o, p) => { o.right = x(p, o.xloc); o.bottom = p.price; };
+  $.box = box;
+
+  const label = drawing('label');
+  const labelProps = ['x', 'y', 'text', 'xloc', 'yloc', 'color', 'style', 'textcolor', 'size', 'textalign', 'tooltip', 'text_font_family', 'text_formatting'];
+  label.new = (...args) => {
+    const point = isPoint(args[0]);
+    const p = resolve(args, point ? ['point', ...labelProps.slice(2)] : labelProps);
+    if (p.point) {
+      Object.assign(p, { x: x(p.point, p.xloc), y: p.point.price });
+      delete p.point;
+    }
+    return create('label', p);
+  };
+  accessors(label, labelProps);
+  setMany(label, 'set_xy', ['x', 'y']);
+  label.set_point = (o, p) => { o.x = x(p, o.xloc); o.y = p.price; };
+  for (const s of ['none', 'label_up', 'label_down', 'label_left', 'label_right', 'label_center', 'label_lower_left',
+    'label_lower_right', 'label_upper_left', 'label_upper_right', 'xcross', 'cross', 'triangleup', 'triangledown',
+    'flag', 'circle', 'arrowup', 'arrowdown', 'square', 'diamond', 'text_outline']) {
+    label[`style_${s}`] = s;
   }
-  if (state.text_size_header === undefined) state.text_size_header = pinescript.size.large;
-  if (state.text_size_normal === undefined) state.text_size_normal = pinescript.size.normal;
-  if (state.text_size_small === undefined) state.text_size_small = pinescript.size.small;
-  if ((dashboard_size === "Small")) {
-    state.text_size_header = pinescript.size.normal;
-    state.text_size_normal = pinescript.size.small;
-    state.text_size_small = pinescript.size.tiny;
-  } else {
-    if ((dashboard_size === "Large")) {
-      state.text_size_header = pinescript.size.large;
-      state.text_size_normal = pinescript.size.normal;
-      state.text_size_small = pinescript.size.small;
+  $.label = label;
+
+  const linefill = drawing('linefill');
+  linefill.new = (line1, line2, color) => create('linefill', { line1, line2, color });
+  linefill.set_color = (o, color) => { if (!isNa(o)) o.color = color; };
+  linefill.get_line1 = (o) => o.line1;
+  linefill.get_line2 = (o) => o.line2;
+  $.linefill = linefill;
+
+  const polyline = drawing('polyline');
+  polyline.new = (...args) => {
+    const p = resolve(args, ['points', 'curved', 'closed', 'xloc', 'line_color', 'fill_color', 'line_style', 'line_width']);
+    p.points = [...p.points];
+    return create('polyline', p);
+  };
+  $.polyline = polyline;
+
+  const table = drawing('table');
+  table.new = (...args) => {
+    const p = resolve(args, ['position', 'columns', 'rows', 'bgcolor', 'frame_color', 'frame_width', 'border_color', 'border_width']);
+    return create('table', { ...p, cells: {} });
+  };
+  const cellProps = ['text', 'width', 'height', 'text_color', 'text_halign', 'text_valign', 'text_size', 'bgcolor', 'tooltip', 'text_font_family', 'text_formatting'];
+  const at = (t, column, row) => t.cells[`${column},${row}`] ?? (t.cells[`${column},${row}`] = { column, row });
+  table.cell = (t, ...args) => {
+    if (isNa(t)) return;
+    const p = resolve(args, ['column', 'row', ...cellProps]);
+    Object.assign(at(t, p.column, p.row), p);
+  };
+  for (const p of cellProps) {
+    table[`cell_set_${p}`] = (t, column, row, v) => { if (!isNa(t)) at(t, column, row)[p] = v; };
+  }
+  accessors(table, ['position', 'bgcolor', 'frame_color', 'frame_width', 'border_color', 'border_width']);
+  table.clear = (t, fromColumn, fromRow, toColumn = fromColumn, toRow = fromRow) => {
+    if (isNa(t)) return;
+    for (const [key, c] of Object.entries(t.cells)) {
+      if (c.column >= fromColumn && c.column <= toColumn && c.row >= fromRow && c.row <= toRow) delete t.cells[key];
+    }
+  };
+  table.merge_cells = (t, startColumn, startRow, endColumn, endRow) => {
+    if (!isNa(t)) Object.assign(at(t, startColumn, startRow), { endColumn, endRow });
+  };
+  $.table = table;
+
+  const point = {
+    new: (time, index, price) => ({ __kind: 'point', time, index, price }),
+    from_index: (index, price) => ({ __kind: 'point', time: NaN, index, price }),
+    from_time: (time, price) => ({ __kind: 'point', time, index: NaN, price }),
+    now: (price = $.close) => ({ __kind: 'point', time: $.time, index: $.bar, price }),
+    copy: (p) => ({ ...p }),
+  };
+  $.chart = {
+    point, bg_color: '#FFFFFF', fg_color: '#131722', left_visible_bar_time: 0, right_visible_bar_time: 0,
+    is_standard: true, is_heikinashi: false, is_renko: false,
+  };
+  $.point = point;
+
+  $.resetHooks.push(() => {
+    for (const list of Object.values(store)) list.length = 0;
+    $.out.drawings = store;
+  });
+  // Hand back a snapshot so a later run does not clear an earlier result.
+  const run = $.run;
+  $.run = (...args) => {
+    const result = run(...args);
+    result.drawings = Object.fromEntries(Object.entries(store).map(([k, v]) => [`${k === 'box' ? 'boxe' : k}s`, v.slice()]));
+    return result;
+  };
+
+  // --- User-defined types and methods ---------------------------------------
+
+  $.copy = (o) => (isNa(o) ? o : { ...o });
+
+  const kindOf = (o) =>
+    Array.isArray(o) ? 'array' : o instanceof Map ? 'map' : o?.__kind ?? o?.__type ?? typeof o;
+  const matches = (o, type) => {
+    if (type === null) return true;
+    const kind = kindOf(o);
+    if (type.endsWith('[]')) return kind === 'array';
+    const base = type.split('<')[0].replace(/^chart\./, '');
+    if (base === 'float' || base === 'int') return kind === 'number';
+    if (base === 'bool') return kind === 'boolean';
+    if (base === 'color') return kind === 'string';
+    return kind === base;
+  };
+
+  // `receiver.name(...)`: a user method whose first parameter fits, else the
+  // built-in function of the receiver's type.
+  $.method = (receiver, name, candidates, args) => {
+    if (candidates) {
+      for (const [type, fn] of candidates) if (matches(receiver, type)) return fn(receiver, ...args);
+    }
+    const kind = kindOf(receiver);
+    const lib = kind === 'string' || kind === 'number' || kind === 'boolean' ? $.str : $[kind];
+    if (lib && typeof lib[name] === 'function') return lib[name](receiver, ...args);
+    if (name === 'copy') return $.copy(receiver);
+    // Deleting or styling an na drawing does nothing in Pine.
+    if (isNa(receiver) && /^(delete|set_)/.test(name)) return NaN;
+    throw new Error(`Cannot call method "${name}" on ${isNa(receiver) ? 'na' : kind}`);
+  };
+}
+
+function installStrategy($) {
+  const isNa = $.na;
+  const has = (v) => v !== undefined && !isNa(v);
+  let config, orders, open, closed, equityPeak, maxDrawdown;
+
+  const reset = () => {
+    config = { initial_capital: 1000000, default_qty_type: 'fixed', default_qty_value: 1, pyramiding: 1 };
+    orders = new Map();
+    open = [];
+    closed = [];
+    equityPeak = -Infinity;
+    maxDrawdown = 0;
+  };
+  reset();
+
+  const size = () => open.reduce((t, e) => t + e.qty * e.dir, 0);
+  const netprofit = () => closed.reduce((t, c) => t + c.profit, 0);
+  const openprofit = () => open.reduce((t, e) => t + e.dir * e.qty * ($.close - e.price), 0);
+  const equity = () => config.initial_capital + netprofit() + openprofit();
+
+  const commission = (qty, price) => {
+    const value = config.commission_value ?? 0;
+    if (config.commission_type === 'cash_per_order') return value;
+    if (config.commission_type === 'cash_per_contract') return value * qty;
+    return (qty * price * value) / 100;
+  };
+
+  const close = (trade, qty, price) => {
+    const q = Math.min(qty, trade.qty);
+    const fees = commission(q, price) + (trade.fees * q) / trade.qty;
+    closed.push({
+      entry_id: trade.id, direction: trade.dir, qty: q, entry_price: trade.price, exit_price: price,
+      entry_bar_index: trade.bar, exit_bar_index: $.bar, entry_time: trade.time, exit_time: $.time,
+      profit: trade.dir * q * (price - trade.price) - fees,
+    });
+    trade.fees -= (trade.fees * q) / trade.qty;
+    trade.qty -= q;
+    if (trade.qty <= 1e-12) open.splice(open.indexOf(trade), 1);
+  };
+
+  const quantity = (order, price) => {
+    if (has(order.qty)) return order.qty;
+    const v = config.default_qty_value;
+    if (config.default_qty_type === 'percent_of_equity') return (equity() * v) / 100 / price;
+    if (config.default_qty_type === 'cash') return v / price;
+    return v;
+  };
+
+  const add = (id, dir, qty, price) =>
+    open.push({ id, dir, qty, price, bar: $.bar, time: $.time, fees: commission(qty, price) });
+
+  // Fill price for a buy/sell order on the current bar, or NaN if not reached.
+  const fillPrice = (buy, limit, stop) => {
+    if (!has(limit) && !has(stop)) return $.open;
+    if (has(stop) && (buy ? $.high >= stop : $.low <= stop)) return buy ? Math.max($.open, stop) : Math.min($.open, stop);
+    if (has(limit) && (buy ? $.low <= limit : $.high >= limit)) return buy ? Math.min($.open, limit) : Math.max($.open, limit);
+    return NaN;
+  };
+
+  const fill = (order, price) => {
+    if (order.kind === 'close') {
+      for (const trade of [...open]) {
+        if (order.from === null || trade.id === order.from) close(trade, trade.qty * order.fraction, price);
+      }
+      return;
+    }
+    let qty = quantity(order, price);
+    const opposite = open.filter((t) => t.dir !== order.dir);
+    if (order.kind === 'entry') {
+      // An entry against the position reverses it.
+      for (const trade of opposite) close(trade, trade.qty, price);
+      if (open.length >= Math.max(config.pyramiding, 1)) return;
     } else {
-      if ((dashboard_size === "Extra Large")) {
-        state.text_size_header = pinescript.size.huge;
-        state.text_size_normal = pinescript.size.large;
-        state.text_size_small = pinescript.size.normal;
+      for (const trade of opposite) {
+        const q = Math.min(qty, trade.qty);
+        if (q <= 0) break;
+        close(trade, q, price);
+        qty -= q;
       }
     }
+    if (qty > 0) add(order.id, order.dir, qty, price);
+  };
+
+  // Stop / limit / profit / loss exits attached to open trades.
+  const runExit = (order) => {
+    for (const trade of [...open]) {
+      if (order.from !== null && trade.id !== order.from) continue;
+      if (order.done.has(trade)) continue;
+      const long = trade.dir === 1;
+      const tick = $.mintick * trade.dir;
+      const limit = has(order.limit) ? order.limit : has(order.profit) ? trade.price + order.profit * tick : NaN;
+      const stop = has(order.stop) ? order.stop : has(order.loss) ? trade.price - order.loss * tick : NaN;
+      let price = NaN;
+      if (has(stop) && (long ? $.low <= stop : $.high >= stop)) price = long ? Math.min($.open, stop) : Math.max($.open, stop);
+      else if (has(limit) && (long ? $.high >= limit : $.low <= limit)) price = long ? Math.max($.open, limit) : Math.min($.open, limit);
+      if (isNa(price)) continue;
+      const qty = has(order.qty) ? order.qty : (trade.qty * (order.qty_percent ?? 100)) / 100;
+      close(trade, qty, price);
+      order.done.add(trade);
+    }
+  };
+
+  const process = () => {
+    for (const [key, order] of orders) {
+      if (order.kind === 'exit') { runExit(order); continue; }
+      const price = order.kind === 'close' ? $.open : fillPrice(order.dir === 1, order.limit, order.stop);
+      if (isNa(price)) continue;
+      orders.delete(key);
+      fill(order, price);
+    }
+  };
+
+  $.resetHooks.push(reset);
+  $.beforeBar.push(() => { if ($.out.strategy) process(); });
+  $.afterBar.push(() => {
+    if (!$.out.strategy) return;
+    if (config.process_orders_on_close) {
+      for (const [key, order] of orders) {
+        if (order.kind === 'exit' || has(order.limit) || has(order.stop)) continue;
+        orders.delete(key);
+        fill(order, $.close);
+      }
+    }
+    equityPeak = Math.max(equityPeak, equity());
+    maxDrawdown = Math.max(maxDrawdown, equityPeak - equity());
+    Object.assign($.out.strategy, {
+      initial_capital: config.initial_capital, equity: equity(), netprofit: netprofit(), openprofit: openprofit(),
+      max_drawdown: maxDrawdown, position_size: size(), closedtrades: closed, opentrades: open,
+    });
+  });
+
+  // indicator() / strategy() declaration.
+  $.declare = (type, options) => {
+    if ($.bar !== 0 || $.out.indicator) return;
+    $.out.indicator = { type, ...options };
+    if (type === 'strategy') {
+      for (const [k, v] of Object.entries(options)) if (v !== undefined) config[k] = v;
+      $.out.strategy = {};
+    }
+  };
+
+  const place = (key, order, when) => {
+    if (when === false) return;
+    orders.set(key, order);
+  };
+  const direction = (d) => (d === 'long' || d === true ? 1 : -1);
+
+  const strategy = {
+    long: 'long', short: 'short', fixed: 'fixed', cash: 'cash', percent_of_equity: 'percent_of_equity',
+    commission: { percent: 'percent', cash_per_contract: 'cash_per_contract', cash_per_order: 'cash_per_order' },
+    oca: { cancel: 'cancel', reduce: 'reduce', none: 'none' },
+    direction: { all: 'all', long: 'long', short: 'short' },
+    entry: (id, dir, qty, limit, stop, ocaName, ocaType, comment, alertMessage, disableAlert, when) =>
+      place(`entry:${id}`, { kind: 'entry', id, dir: direction(dir), qty, limit, stop }, when),
+    order: (id, dir, qty, limit, stop, ocaName, ocaType, comment, alertMessage, disableAlert, when) =>
+      place(`order:${id}`, { kind: 'order', id, dir: direction(dir), qty, limit, stop }, when),
+    close: (id, comment, qty, qtyPercent, alertMessage, immediately, disableAlert, when) => {
+      const held = open.filter((t) => t.id === id);
+      if (!held.length) return;
+      const total = held.reduce((t, e) => t + e.qty, 0);
+      const fraction = has(qty) ? Math.min(qty / total, 1) : (qtyPercent ?? 100) / 100;
+      place(`close:${id}`, { kind: 'close', from: id, fraction }, when);
+    },
+    close_all: (comment, alertMessage, immediately, disableAlert, when) => {
+      if (open.length) place('close_all', { kind: 'close', from: null, fraction: 1 }, when);
+    },
+    exit: (id, fromEntry, qty, qtyPercent, profit, limit, loss, stop, trailPrice, trailPoints, trailOffset,
+      ocaName, comment, commentProfit, commentLoss, commentTrailing, alertMessage, alertProfit, alertLoss,
+      alertTrailing, disableAlert, when) => {
+      if (has(trailPrice) || has(trailPoints)) $.warn('strategy.exit: trailing stops are not simulated');
+      const key = `exit:${id}`;
+      const previous = orders.get(key);
+      place(key, {
+        kind: 'exit', from: fromEntry || null, qty, qty_percent: qtyPercent, profit, limit, loss, stop,
+        done: previous?.done ?? new WeakSet(),
+      }, when);
+    },
+    cancel: (id) => { for (const kind of ['entry', 'order', 'exit']) orders.delete(`${kind}:${id}`); },
+    cancel_all: () => orders.clear(),
+  };
+
+  const getters = {
+    position_size: size,
+    position_avg_price: () => {
+      const qty = open.reduce((t, e) => t + e.qty, 0);
+      return qty ? open.reduce((t, e) => t + e.qty * e.price, 0) / qty : NaN;
+    },
+    netprofit,
+    openprofit,
+    equity,
+    initial_capital: () => config.initial_capital,
+    grossprofit: () => closed.reduce((t, c) => t + Math.max(c.profit, 0), 0),
+    grossloss: () => closed.reduce((t, c) => t + Math.max(-c.profit, 0), 0),
+    wintrades: () => closed.filter((c) => c.profit > 0).length,
+    losstrades: () => closed.filter((c) => c.profit < 0).length,
+    eventrades: () => closed.filter((c) => c.profit === 0).length,
+    max_drawdown: () => maxDrawdown,
+  };
+  for (const [name, get] of Object.entries(getters)) Object.defineProperty(strategy, name, { get, enumerable: true });
+
+  // strategy.closedtrades is a count; strategy.closedtrades.profit(i) compiles
+  // to strategy.closedtrades_profit(i).
+  Object.defineProperty(strategy, 'closedtrades', { get: () => closed.length, enumerable: true });
+  Object.defineProperty(strategy, 'opentrades', { get: () => open.length, enumerable: true });
+  for (const field of ['entry_price', 'exit_price', 'entry_bar_index', 'exit_bar_index', 'entry_time', 'exit_time', 'profit', 'entry_id']) {
+    strategy[`closedtrades_${field}`] = (i) => closed[i]?.[field] ?? NaN;
   }
-  var title_rows = 1;
-  var base_rows = 4;
-  var component_rows = (show_components ? 5 : 0);
-  var total_rows = ((title_rows + base_rows) + component_rows);
-  if (state.dashboard === undefined) state.dashboard = pinescript.table.new(state.h_position, 2, total_rows, ({ bgcolor: pinescript.color.new(color_dark_bg, 80), border_width: 3, border_color: state.phase_color }));
-  if (barstate.islast) {
-    var row = 0;
-    pinescript.table.cell(state.dashboard, 0, row, "", ({ bgcolor: pinescript.color.new(state.phase_color, 20) }));
-    pinescript.table.cell(state.dashboard, 1, row, "🟡 Manias, 🟠 Panics and 🔴 Crashes", ({ text_color: pinescript.color.white, text_size: state.text_size_header, text_halign: pinescript.text.align_center, bgcolor: pinescript.color.new(state.phase_color, 20) }));
-    row = (row + 1);
-    pinescript.table.cell(state.dashboard, 0, row, "PHASE", ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_gray_neutral, 60) }));
-    pinescript.table.cell(state.dashboard, 1, row, state.phase, ({ text_color: state.phase_color, text_size: state.text_size_header, bgcolor: pinescript.color.new(color_dark_bg, 50) }));
-    row = (row + 1);
-    var risk_display = (pinescript.strToString(pinescript.round(composite_risk)) + " / 100");
-    var risk_label = ((composite_risk > 85) ? "🔴 EXTREME RISK" : ((composite_risk > 60) ? "🟠 HIGH RISK" : ((composite_risk > 30) ? "🟡 ELEVATED RISK" : "🟢 LOW RISK")));
-    pinescript.table.cell(state.dashboard, 0, row, "RISK", ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_gray_neutral, 60) }));
-    pinescript.table.cell(state.dashboard, 1, row, ((risk_display + "n") + risk_label), ({ text_color: state.phase_color, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 50) }));
-    row = (row + 1);
-    if (show_action_hints) {
-      pinescript.table.cell(state.dashboard, 0, row, "ACTION", ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_gray_neutral, 60) }));
-      pinescript.table.cell(state.dashboard, 1, row, state.action_hint, ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 50) }));
-      row = (row + 1);
+  strategy.closedtrades_size = (i) => (closed[i] ? closed[i].qty * closed[i].direction : NaN);
+  for (const [field, key] of [['entry_price', 'price'], ['entry_bar_index', 'bar'], ['entry_time', 'time'], ['entry_id', 'id']]) {
+    strategy[`opentrades_${field}`] = (i) => open[i]?.[key] ?? NaN;
+  }
+  strategy.opentrades_size = (i) => (open[i] ? open[i].qty * open[i].dir : NaN);
+  strategy.opentrades_profit = (i) => (open[i] ? open[i].dir * open[i].qty * ($.close - open[i].price) : NaN);
+
+  $.strategy = strategy;
+}
+
+// One isolated instance of the script. Higher-timeframe requests build more.
+function createScript() {
+  const $ = createRuntime();
+  installObjects($);
+  installStrategy($);
+  $.script = createScript;
+  const { ta, math, str, array, map, matrix, color, line, box, label, linefill, polyline, table, chart, strategy, timeframe, input, log, runtime } = $;
+
+  // Runs once per bar. $c holds the state of this call site.
+  function main($c) {
+    $.declare("indicator", { title: "Manias, Panics and Crashes", shorttitle: "MPC", overlay: false, max_labels_count: 500 });
+    let color_green_bright = "#00FF00";
+    let color_green_soft = "#26A69A";
+    let color_yellow_bright = "#FFD700";
+    let color_orange_alert = "#FF6B35";
+    let color_red_danger = "#FF1744";
+    let color_purple_composite = "#AB47BC";
+    let color_gray_neutral = "#78909C";
+    let color_dark_bg = "#1E1E1E";
+    let display_mode = input.string("Smoothed All Lines", "Display Mode");
+    let smooth_period = input.int(3, "Smoothing Period");
+    let show_zones = input.bool(true, "Show Background Phase Zones");
+    let show_phase_labels = input.bool(true, "Show Phase Change Labels");
+    let show_historical_context = input.bool(true, "Show Historical Context");
+    let dashboard_position = input.string("Top Right", "Dashboard Position");
+    let dashboard_size = input.string("Normal", "Dashboard Size");
+    let show_components = input.bool(true, "Show Component Health Panel");
+    let show_action_hints = input.bool(true, "Show Action Guidance");
+    let mania_threshold = input.int(75, "Mania Alert Threshold");
+    let panic_threshold = input.int(60, "Panic Alert Threshold");
+    let crash_threshold = input.int(70, "Crash Alert Threshold");
+    let ma_period = input.int(200, "Long-term MA Period");
+    let rsi_period = input.int(14, "RSI Period");
+    let vol_period = input.int(20, "Volume Average Period");
+    let show_credit = input.bool(true, "Include Credit Risk Indicators");
+    let show_breadth = input.bool(true, "Include Market Breadth");
+    let show_vix = input.bool(true, "Include VIX Analysis");
+    const vix$h = $c.hist(0);
+    let vix = vix$h.set((show_vix ? $.security($c.state(1), "TVC:VIX", timeframe.period, ($c) => ($.close), undefined, undefined, false) : NaN));
+    const vix_5$h = $c.hist(2);
+    let vix_5 = vix_5$h.set((show_vix ? $.security($c.state(3), "TVC:VIX", timeframe.period, ($c) => ($.series("close", 5)), undefined, undefined, false) : NaN));
+    let hyg = (show_credit ? $.security($c.state(4), "AMEX:HYG", timeframe.period, ($c) => ($.close), undefined, undefined, false) : NaN);
+    let lqd = (show_credit ? $.security($c.state(5), "AMEX:LQD", timeframe.period, ($c) => ($.close), undefined, undefined, false) : NaN);
+    let tlt = (show_credit ? $.security($c.state(6), "NASDAQ:TLT", timeframe.period, ($c) => ($.close), undefined, undefined, false) : NaN);
+    let xlf = (show_credit ? $.security($c.state(7), "AMEX:XLF", timeframe.period, ($c) => ($.close), undefined, undefined, false) : NaN);
+    let spy = (show_credit ? $.security($c.state(8), "AMEX:SPY", timeframe.period, ($c) => ($.close), undefined, undefined, false) : NaN);
+    let adv_dec = (show_breadth ? $.security($c.state(9), "INDEX:ADDN", timeframe.period, ($c) => ($.close), undefined, undefined, false) : NaN);
+    let hyg_lqd_ratio = (((show_credit && !($.na(hyg))) && !($.na(lqd))) ? (lqd / hyg) : NaN);
+    let hyg_lqd_spread = hyg_lqd_ratio;
+    let hyg_lqd_baseline = ta.sma($c.state(10), hyg_lqd_spread, 60);
+    let hyg_lqd_stress = (((show_credit && !($.na(hyg_lqd_spread))) && !($.na(hyg_lqd_baseline))) ? (((hyg_lqd_spread - hyg_lqd_baseline) / hyg_lqd_baseline) * 100) : 0);
+    let tlt_spy_ratio = (((show_credit && !($.na(tlt))) && !($.na(spy))) ? (tlt / spy) : NaN);
+    let tlt_spy_baseline = ta.sma($c.state(11), tlt_spy_ratio, 60);
+    let tlt_spy_flight = (((show_credit && !($.na(tlt_spy_ratio))) && !($.na(tlt_spy_baseline))) ? (((tlt_spy_ratio - tlt_spy_baseline) / tlt_spy_baseline) * 100) : 0);
+    let xlf_spy_ratio = (((show_credit && !($.na(xlf))) && !($.na(spy))) ? (xlf / spy) : NaN);
+    let xlf_spy_baseline = ta.sma($c.state(12), xlf_spy_ratio, 60);
+    let xlf_spy_weakness = (((show_credit && !($.na(xlf_spy_ratio))) && !($.na(xlf_spy_baseline))) ? (((xlf_spy_baseline - xlf_spy_ratio) / xlf_spy_baseline) * 100) : 0);
+    let credit_stress_raw = (show_credit ? (((hyg_lqd_stress * 0.4) + (tlt_spy_flight * 0.3)) + (xlf_spy_weakness * 0.3)) : 0);
+    const credit_stress$h = $c.hist(13);
+    let credit_stress = credit_stress$h.set(math.max(0, math.min(100, (credit_stress_raw * 5))));
+    let ma_long = ta.sma($c.state(14), $.close, ma_period);
+    let price_deviation = ((($.close - ma_long) / ma_long) * 100);
+    let rsi = ta.rsi($c.state(15), $.close, rsi_period);
+    let rsi_overbought_days = ta.barssince($c.state(16), (rsi < 70));
+    let rsi_oversold = (rsi < 30);
+    let roc = ta.roc($c.state(17), $.close, 20);
+    let roc_ma = ta.sma($c.state(18), roc, 20);
+    let roc_accelerating = (roc > roc_ma);
+    let vol_avg = ta.sma($c.state(19), $.volume, vol_period);
+    let vol_spike = ($.volume / vol_avg);
+    let high_vol_down = ((vol_spike > 1.5) && ($.close < $.open));
+    let [macd_line, signal_line, ] = $.tuple(ta.macd($c.state(20), $.close, 12, 26, 9));
+    let macd_bearish = ta.crossunder($c.state(21), macd_line, signal_line);
+    let vix_spike = (((show_vix && !($.na(vix))) && !($.na(vix_5))) ? ((vix > (vix_5 * 1.3)) || (vix > 25)) : false);
+    let vix_extreme = ((show_vix && !($.na(vix))) ? (vix > 40) : false);
+    let vix_low = ((show_vix && !($.na(vix))) ? (vix < 20) : false);
+    let peak_20 = ta.highest($c.state(22), $.close, 20);
+    let peak_60 = ta.highest($c.state(23), $.close, 60);
+    let decline_20 = ((($.close - peak_20) / peak_20) * 100);
+    let decline_60 = ((($.close - peak_60) / peak_60) * 100);
+    let price_above_50ma = ($.close > ta.sma($c.state(24), $.close, 50));
+    const breadth_proxy$h = $c.hist(25);
+    let breadth_proxy = breadth_proxy$h.set((show_breadth ? (ta.sma($c.state(26), (price_above_50ma ? 1 : 0), 20) * 100) : 50));
+    let correlation_proxy = (math.abs(ta.correlation($c.state(27), $.close, ma_long, 20)) * 100);
+    let mania_price = ((price_deviation > 15) ? 25 : ((price_deviation > 10) ? 15 : 0));
+    let mania_rsi = (((rsi > 70) && (rsi_overbought_days > 10)) ? 25 : ((rsi > 70) ? 15 : 0));
+    let mania_breadth = ((breadth_proxy > 60) ? 20 : ((breadth_proxy > 50) ? 10 : 0));
+    let mania_vix = (vix_low ? 15 : 0);
+    let mania_momentum = ((roc_accelerating && (roc > 0)) ? 15 : 0);
+    let mania_score_raw = ((((mania_price + mania_rsi) + mania_breadth) + mania_vix) + mania_momentum);
+    let panic_decline = (((decline_20 < -(5)) && (decline_20 > -(15))) ? 20 : 0);
+    let panic_vix_spike = (vix_spike ? 20 : 0);
+    let panic_volume = (high_vol_down ? 15 : 0);
+    let panic_breadth = ((breadth_proxy < 40) ? 15 : 0);
+    let panic_credit = ((credit_stress > 30) ? 15 : 0);
+    let panic_momentum = (macd_bearish ? 15 : 0);
+    let panic_score_raw = (((((panic_decline + panic_vix_spike) + panic_volume) + panic_breadth) + panic_credit) + panic_momentum);
+    let crash_extreme_decline = ((decline_60 < -(15)) ? 25 : ((decline_60 < -(10)) ? 15 : 0));
+    let crash_vix_extreme = (vix_extreme ? 20 : 0);
+    let crash_volume_climax = (((vol_spike > 2) && ($.close < $.open)) ? 15 : 0);
+    let crash_breadth_collapse = ((breadth_proxy < 20) ? 15 : 0);
+    let crash_correlation = ((correlation_proxy > 80) ? 15 : 0);
+    let crash_credit_freeze = ((credit_stress > 60) ? 10 : 0);
+    let crash_score_raw = (((((crash_extreme_decline + crash_vix_extreme) + crash_volume_climax) + crash_breadth_collapse) + crash_correlation) + crash_credit_freeze);
+    let mania_score = ta.sma($c.state(28), mania_score_raw, smooth_period);
+    let panic_score = ta.sma($c.state(29), panic_score_raw, smooth_period);
+    let crash_score = ta.sma($c.state(30), crash_score_raw, smooth_period);
+    let composite_risk = math.max(mania_score, math.max(panic_score, crash_score));
+    const phase = $c.cell(31);
+    if (!phase.ready) {
+      phase.set("NORMAL");
+    }
+    const phase_color = $c.cell(32);
+    if (!phase_color.ready) {
+      phase_color.set(color_green_soft);
+    }
+    const phase_start_bar = $c.cell(33);
+    if (!phase_start_bar.ready) {
+      phase_start_bar.set(NaN);
+    }
+    let new_phase = "NORMAL";
+    if ((crash_score > crash_threshold)) {
+      new_phase = "CRASH";
+    } else if ((panic_score > panic_threshold)) {
+      new_phase = "PANIC";
+    } else if ((mania_score > mania_threshold)) {
+      new_phase = "MANIA";
+    }
+    let phase_changed = $.ne(new_phase, phase.v);
+    if (phase_changed) {
+      phase.set(new_phase);
+      phase_start_bar.set($.bar_index);
+    }
+    phase_color.set(((phase.v === "CRASH") ? color_red_danger : ((phase.v === "PANIC") ? color_orange_alert : ((phase.v === "MANIA") ? color_yellow_bright : color_green_soft))));
+    let days_in_phase = (!($.na(phase_start_bar.v)) ? (($.bar_index - phase_start_bar.v) + 1) : 0);
+    const historical_context = $c.cell(34);
+    if (!historical_context.ready) {
+      historical_context.set("");
     }
     if (show_historical_context) {
-      pinescript.table.cell(state.dashboard, 0, row, "CONTEXT", ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_gray_neutral, 60) }));
-      pinescript.table.cell(state.dashboard, 1, row, ((((state.historical_context + "nDay ") + pinescript.strToString(days_in_phase)) + " of ") + state.phase), ({ text_color: pinescript.color.gray, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 50) }));
-      row = (row + 1);
+      if ((phase.v === "CRASH")) {
+        if ((crash_score > 90)) {
+          historical_context.set("Similar to: 2008 Crisis Peak");
+        } else if ((crash_score > 80)) {
+          historical_context.set("Similar to: COVID-19 March 2020");
+        } else {
+          historical_context.set("Similar to: Dec 2018 Selloff");
+        }
+      } else if ((phase.v === "PANIC")) {
+        if ((panic_score > 75)) {
+          historical_context.set("Similar to: Pre-2020 Crash");
+        } else {
+          historical_context.set("Similar to: Flash Crash");
+        }
+      } else if ((phase.v === "MANIA")) {
+        if ((mania_score > 85)) {
+          historical_context.set("Similar to: Dot-Com Bubble 2000");
+        } else {
+          historical_context.set("Similar to: Pre-2008 Peak");
+        }
+      } else {
+        historical_context.set("Normal Market Conditions");
+      }
     }
-    if (show_components) {
-      pinescript.table.cell(state.dashboard, 0, row, "COMPONENTS", ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_purple_composite, 40) }));
-      pinescript.table.cell(state.dashboard, 1, row, "STATUS", ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_purple_composite, 40) }));
-      row = (row + 1);
-      var vix_value = ((show_vix && !pinescript.na(vix)) ? pinescript.strToString((pinescript.round((vix * 10)) / 10)) : "N/A");
-      pinescript.table.cell(state.dashboard, 0, row, ("VIX (Fear): " + vix_value), ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
-      pinescript.table.cell(state.dashboard, 1, row, vix_status, ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
-      row = (row + 1);
-      var credit_value = (show_credit ? pinescript.strToString(pinescript.round(credit_stress)) : "N/A");
-      pinescript.table.cell(state.dashboard, 0, row, ("Credit (Bonds): " + credit_value), ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
-      pinescript.table.cell(state.dashboard, 1, row, credit_status, ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
-      row = (row + 1);
-      var breadth_value = (show_breadth ? (pinescript.strToString(pinescript.round(breadth_proxy)) + "%") : "N/A");
-      pinescript.table.cell(state.dashboard, 0, row, ("Breadth (Participation): " + breadth_value), ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
-      pinescript.table.cell(state.dashboard, 1, row, breadth_status, ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
-      row = (row + 1);
-      var rsi_value = pinescript.strToString(pinescript.round(rsi));
-      pinescript.table.cell(state.dashboard, 0, row, ("Momentum (RSI): " + rsi_value), ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
-      pinescript.table.cell(state.dashboard, 1, row, momentum_status, ({ text_color: pinescript.color.white, text_size: state.text_size_normal, bgcolor: pinescript.color.new(color_dark_bg, 65) }));
+    const action_hint = $c.cell(35);
+    if (!action_hint.ready) {
+      action_hint.set("");
     }
+    if (show_action_hints) {
+      if ((phase.v === "CRASH")) {
+        action_hint.set("🆘 CAPITULATION - Prepare to Buy Quality");
+      } else if ((phase.v === "PANIC")) {
+        action_hint.set("⚠️ RAISE CASH - Avoid Buying Dips");
+      } else if ((phase.v === "MANIA")) {
+        action_hint.set("⚠️ REDUCE EXPOSURE - Take Profits");
+      } else if ((composite_risk > 50)) {
+        action_hint.set("⚡ ELEVATED RISK - Monitor Closely");
+      } else {
+        action_hint.set("✅ NORMAL - Continue Regular Strategy");
+      }
+    }
+    let vix_status = ((show_vix && !($.na(vix))) ? ((vix > 40) ? "🔴 EXTREME" : ((vix > 25) ? "🟠 HIGH" : ((vix < 20) ? "🟢 LOW" : "🟡 MODERATE"))) : "N/A");
+    let credit_status = (show_credit ? ((credit_stress > 70) ? "🔴 FREEZE" : ((credit_stress > 40) ? "🟠 STRESS" : ((credit_stress > 20) ? "🟡 ELEVATED" : "🟢 NORMAL"))) : "N/A");
+    let breadth_status = (show_breadth ? ((breadth_proxy < 20) ? "🔴 COLLAPSE" : ((breadth_proxy < 40) ? "🟠 WEAK" : ((breadth_proxy > 60) ? "🟢 STRONG" : "🟡 NEUTRAL"))) : "N/A");
+    let momentum_status = ((rsi > 70) ? "🔴 OVERBOUGHT" : ((rsi < 30) ? "🟢 OVERSOLD" : ((roc > 5) ? "🟢 BULLISH" : ((roc < -(5)) ? "🔴 BEARISH" : "🟡 NEUTRAL"))));
+    if (((show_phase_labels && phase_changed) && $.barstate.isconfirmed)) {
+      if ($.ne(phase.v, "NORMAL")) {
+        let label_text = ((phase.v === "CRASH") ? "🔴 CRASH" : ((phase.v === "PANIC") ? "🟠 PANIC" : ((phase.v === "MANIA") ? "🟡 MANIA" : "")));
+        let label_color = ((phase.v === "CRASH") ? color.new(color_red_danger, 0) : ((phase.v === "PANIC") ? color.new(color_orange_alert, 0) : ((phase.v === "MANIA") ? color.new(color_yellow_bright, 0) : NaN)));
+        if ($.ne(label_text, "")) {
+          label.new($.bar_index, composite_risk, label_text, $.named({ style: label.style_label_down, color: label_color, textcolor: color.white, size: "large", textalign: "align_center" }));
+        }
+      }
+    }
+    let show_all_lines = ((display_mode === "Smoothed All Lines") || (display_mode === "Both"));
+    let show_dominant_only = ((display_mode === "Single Dominant Line") || (display_mode === "Both"));
+    $.plot(36, (show_all_lines ? mania_score : NaN), "Mania Score", color.new(color_yellow_bright, 0), 2);
+    $.plot(37, (show_all_lines ? panic_score : NaN), "Panic Score", color.new(color_orange_alert, 0), 2);
+    $.plot(38, (show_all_lines ? crash_score : NaN), "Crash Score", color.new(color_red_danger, 0), 2);
+    let dominant_color = ((phase.v === "CRASH") ? color_red_danger : ((phase.v === "PANIC") ? color_orange_alert : ((phase.v === "MANIA") ? color_yellow_bright : color_gray_neutral)));
+    $.plot(39, (show_dominant_only ? composite_risk : NaN), "Dominant Risk", color.new(dominant_color, 0), 4, "style_line");
+    let bg_color = (show_zones ? ((phase.v === "CRASH") ? color.new(color_red_danger, 88) : ((phase.v === "PANIC") ? color.new(color_orange_alert, 92) : ((phase.v === "MANIA") ? color.new(color_yellow_bright, 94) : color.new(color_green_soft, 96)))) : NaN);
+    $.bgcolor(40, bg_color, undefined, undefined, undefined, "Phase Background");
+    $.hline(41, 100, "Max", color.new(color_gray_neutral, 70), "style_solid");
+    $.hline(42, crash_threshold, "Crash Threshold", color.new(color_red_danger, 50), "style_dashed", 2);
+    $.hline(43, panic_threshold, "Panic Threshold", color.new(color_orange_alert, 50), "style_dashed", 2);
+    $.hline(44, mania_threshold, "Mania Threshold", color.new(color_yellow_bright, 50), "style_dashed", 2);
+    $.hline(45, 0, "Min", color.new(color_gray_neutral, 70), "style_solid");
+    let h100 = $.hline(46, 100, undefined, color.new(color.gray, 100));
+    let h85 = $.hline(47, 85, undefined, color.new(color.gray, 100));
+    let h60 = $.hline(48, 60, undefined, color.new(color.gray, 100));
+    let h30 = $.hline(49, 30, undefined, color.new(color.gray, 100));
+    let h0 = $.hline(50, 0, undefined, color.new(color.gray, 100));
+    $.fill();
+    $.fill();
+    $.fill();
+    $.fill();
+    const h_position = $c.cell(51);
+    if (!h_position.ready) {
+      h_position.set("top_right");
+    }
+    if ((dashboard_position === "Top Left")) {
+      h_position.set("top_left");
+    } else if ((dashboard_position === "Top Center")) {
+      h_position.set("top_center");
+    } else if ((dashboard_position === "Top Right")) {
+      h_position.set("top_right");
+    } else if ((dashboard_position === "Middle Left")) {
+      h_position.set("middle_left");
+    } else if ((dashboard_position === "Middle Right")) {
+      h_position.set("middle_right");
+    } else if ((dashboard_position === "Bottom Left")) {
+      h_position.set("bottom_left");
+    } else if ((dashboard_position === "Bottom Right")) {
+      h_position.set("bottom_right");
+    }
+    const text_size_header = $c.cell(52);
+    if (!text_size_header.ready) {
+      text_size_header.set("large");
+    }
+    const text_size_normal = $c.cell(53);
+    if (!text_size_normal.ready) {
+      text_size_normal.set("normal");
+    }
+    const text_size_small = $c.cell(54);
+    if (!text_size_small.ready) {
+      text_size_small.set("small");
+    }
+    if ((dashboard_size === "Small")) {
+      text_size_header.set("normal");
+      text_size_normal.set("small");
+      text_size_small.set("tiny");
+    } else if ((dashboard_size === "Large")) {
+      text_size_header.set("large");
+      text_size_normal.set("normal");
+      text_size_small.set("small");
+    } else if ((dashboard_size === "Extra Large")) {
+      text_size_header.set("huge");
+      text_size_normal.set("large");
+      text_size_small.set("normal");
+    }
+    let title_rows = 1;
+    let base_rows = 4;
+    let component_rows = (show_components ? 5 : 0);
+    let total_rows = ((title_rows + base_rows) + component_rows);
+    const dashboard = $c.cell(55);
+    if (!dashboard.ready) {
+      dashboard.set(table.new(h_position.v, 2, total_rows, $.named({ bgcolor: color.new(color_dark_bg, 80), border_width: 3, border_color: phase_color.v })));
+    }
+    if ($.barstate.islast) {
+      let row = 0;
+      table.cell(dashboard.v, 0, row, "", $.named({ bgcolor: color.new(phase_color.v, 20) }));
+      table.cell(dashboard.v, 1, row, "🟡 Manias, 🟠 Panics and 🔴 Crashes", $.named({ text_color: color.white, text_size: text_size_header.v, text_halign: "align_center", bgcolor: color.new(phase_color.v, 20) }));
+      row = (row + 1);
+      table.cell(dashboard.v, 0, row, "PHASE", $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_gray_neutral, 60) }));
+      table.cell(dashboard.v, 1, row, phase.v, $.named({ text_color: phase_color.v, text_size: text_size_header.v, bgcolor: color.new(color_dark_bg, 50) }));
+      row = (row + 1);
+      let risk_display = (str.tostring(math.round(composite_risk)) + " / 100");
+      let risk_label = ((composite_risk > 85) ? "🔴 EXTREME RISK" : ((composite_risk > 60) ? "🟠 HIGH RISK" : ((composite_risk > 30) ? "🟡 ELEVATED RISK" : "🟢 LOW RISK")));
+      table.cell(dashboard.v, 0, row, "RISK", $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_gray_neutral, 60) }));
+      table.cell(dashboard.v, 1, row, ((risk_display + "\n") + risk_label), $.named({ text_color: phase_color.v, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 50) }));
+      row = (row + 1);
+      if (show_action_hints) {
+        table.cell(dashboard.v, 0, row, "ACTION", $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_gray_neutral, 60) }));
+        table.cell(dashboard.v, 1, row, action_hint.v, $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 50) }));
+        row = (row + 1);
+      }
+      if (show_historical_context) {
+        table.cell(dashboard.v, 0, row, "CONTEXT", $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_gray_neutral, 60) }));
+        table.cell(dashboard.v, 1, row, ((((historical_context.v + "\nDay ") + str.tostring(days_in_phase)) + " of ") + phase.v), $.named({ text_color: color.gray, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 50) }));
+        row = (row + 1);
+      }
+      if (show_components) {
+        table.cell(dashboard.v, 0, row, "COMPONENTS", $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_purple_composite, 40) }));
+        table.cell(dashboard.v, 1, row, "STATUS", $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_purple_composite, 40) }));
+        row = (row + 1);
+        let vix_value = ((show_vix && !($.na(vix))) ? str.tostring((math.round((vix * 10)) / 10)) : "N/A");
+        table.cell(dashboard.v, 0, row, ("VIX (Fear): " + vix_value), $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+        table.cell(dashboard.v, 1, row, vix_status, $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+        row = (row + 1);
+        let credit_value = (show_credit ? str.tostring(math.round(credit_stress)) : "N/A");
+        table.cell(dashboard.v, 0, row, ("Credit (Bonds): " + credit_value), $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+        table.cell(dashboard.v, 1, row, credit_status, $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+        row = (row + 1);
+        let breadth_value = (show_breadth ? (str.tostring(math.round(breadth_proxy)) + "%") : "N/A");
+        table.cell(dashboard.v, 0, row, ("Breadth (Participation): " + breadth_value), $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+        table.cell(dashboard.v, 1, row, breadth_status, $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+        row = (row + 1);
+        let rsi_value = str.tostring(math.round(rsi));
+        table.cell(dashboard.v, 0, row, ("Momentum (RSI): " + rsi_value), $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+        table.cell(dashboard.v, 1, row, momentum_status, $.named({ text_color: color.white, text_size: text_size_normal.v, bgcolor: color.new(color_dark_bg, 65) }));
+      }
+    }
+    let mania_alert = ((phase.v === "MANIA") && $.ne(phase.past(phase.v, 1), "MANIA"));
+    let panic_alert = ((phase.v === "PANIC") && $.ne(phase.past(phase.v, 1), "PANIC"));
+    let crash_alert = ((phase.v === "CRASH") && $.ne(phase.past(phase.v, 1), "CRASH"));
+    let breadth_collapse_alert = ((breadth_proxy < 30) && (breadth_proxy$h.past(breadth_proxy, 1) >= 30));
+    let vix_spike_alert = ((((show_vix && !($.na(vix))) && !($.na(vix_5))) && (vix > (vix_5 * 1.3))) && (vix$h.past(vix, 1) <= (vix_5$h.past(vix_5, 1) * 1.3)));
+    let credit_freeze_alert = ((credit_stress > 70) && (credit_stress$h.past(credit_stress, 1) <= 70));
+    $.alertcondition(mania_alert, "🟡 Mania Phase Detected", "🟡 MANIA PHASE: Elevated crash risk detected. Consider reducing exposure and taking profits.");
+    $.alertcondition(panic_alert, "🟠 Panic Phase Detected", "🟠 PANIC PHASE: Severe market stress detected. Consider raising cash and avoiding buying dips.");
+    $.alertcondition(crash_alert, "🔴 CRASH DETECTED", "🔴 CRASH PHASE: Capitulation event detected. Extreme risk - prepare to buy quality after capitulation.");
+    $.alertcondition(breadth_collapse_alert, "⚠️ Breadth Collapse", "⚠️ Market breadth collapsed below 30% - participation deteriorating rapidly.");
+    $.alertcondition(vix_spike_alert, "⚠️ VIX Spike", "⚠️ VIX spiked >30% in 5 days - fear increasing rapidly.");
+    $.alertcondition(credit_freeze_alert, "⚠️ Credit Freeze", "⚠️ Credit stress extreme - potential liquidity crisis developing.");
+    $.plotchar(56, composite_risk, "Composite Risk", "", "top");
+    $.plotchar(57, mania_score, "Mania Score", "", "top");
+    $.plotchar(58, panic_score, "Panic Score", "", "top");
+    $.plotchar(59, crash_score, "Crash Score", "", "top");
+    $.plotchar(60, (show_vix ? vix : NaN), "VIX", "", "top");
+    $.plotchar(61, credit_stress, "Credit Stress", "", "top");
+    $.plotchar(62, breadth_proxy, "Breadth %", "", "top");
   }
-  var mania_alert = ((state.phase === "MANIA") && (pinescript.hist(19, state.phase, 1) !== "MANIA"));
-  var panic_alert = ((state.phase === "PANIC") && (pinescript.hist(20, state.phase, 1) !== "PANIC"));
-  var crash_alert = ((state.phase === "CRASH") && (pinescript.hist(21, state.phase, 1) !== "CRASH"));
-  var breadth_collapse_alert = ((breadth_proxy < 30) && (pinescript.hist(22, breadth_proxy, 1) >= 30));
-  var vix_spike_alert = ((((show_vix && !pinescript.na(vix)) && !pinescript.na(vix_5)) && (vix > (vix_5 * 1.3))) && (pinescript.hist(23, vix, 1) <= (pinescript.hist(24, vix_5, 1) * 1.3)));
-  var credit_freeze_alert = ((credit_stress > 70) && (pinescript.hist(25, credit_stress, 1) <= 70));
-  pinescript.alertcondition(mania_alert, ({ title: "🟡 Mania Phase Detected", message: "🟡 MANIA PHASE: Elevated crash risk detected. Consider reducing exposure and taking profits." }));
-  pinescript.alertcondition(panic_alert, ({ title: "🟠 Panic Phase Detected", message: "🟠 PANIC PHASE: Severe market stress detected. Consider raising cash and avoiding buying dips." }));
-  pinescript.alertcondition(crash_alert, ({ title: "🔴 CRASH DETECTED", message: "🔴 CRASH PHASE: Capitulation event detected. Extreme risk - prepare to buy quality after capitulation." }));
-  pinescript.alertcondition(breadth_collapse_alert, ({ title: "⚠️ Breadth Collapse", message: "⚠️ Market breadth collapsed below 30% - participation deteriorating rapidly." }));
-  pinescript.alertcondition(vix_spike_alert, ({ title: "⚠️ VIX Spike", message: "⚠️ VIX spiked >30% in 5 days - fear increasing rapidly." }));
-  pinescript.alertcondition(credit_freeze_alert, ({ title: "⚠️ Credit Freeze", message: "⚠️ Credit stress extreme - potential liquidity crisis developing." }));
-  pinescript.plotchar(composite_risk, ({ title: "Composite Risk", char: "", location: pinescript.location.top, display: display.data_window }));
-  pinescript.plotchar(mania_score, ({ title: "Mania Score", char: "", location: pinescript.location.top, display: display.data_window }));
-  pinescript.plotchar(panic_score, ({ title: "Panic Score", char: "", location: pinescript.location.top, display: display.data_window }));
-  pinescript.plotchar(crash_score, ({ title: "Crash Score", char: "", location: pinescript.location.top, display: display.data_window }));
-  pinescript.plotchar((show_vix ? vix : null), ({ title: "VIX", char: "", location: pinescript.location.top, display: display.data_window }));
-  pinescript.plotchar(credit_stress, ({ title: "Credit Stress", char: "", location: pinescript.location.top, display: display.data_window }));
-  pinescript.plotchar(breadth_proxy, ({ title: "Breadth %", char: "", location: pinescript.location.top, display: display.data_window }));
+
+  return { $, main };
 }
 
+const script = createScript();
+const { main } = script;
 
-
-// The bar-by-bar engine: runs main() once per bar over the dataset.
-function run(data, options = {}) {
-  data = data || {};
-  const inClose = (data.close || []).map(Number);
-  const n = inClose.length;
-  const inOpen = (data.open || inClose).map(Number);
-  const inHigh = (data.high || inClose).map(Number);
-  const inLow = (data.low || inClose).map(Number);
-  const inVol = (data.volume || new Array(n).fill(0)).map(Number);
-  const inTime = (data.time || inClose.map((_, i) => i)).map(Number);
-
-  // Reset all persistent and per-run state so repeated runs are independent.
-  globalThis.__pineState = {};
-  globalThis.__pineRuntime = { plots: {}, plotshapes: {}, alerts: [], bars: n, inputs: options.inputs || {} };
-  pinescript.__rt = {};
-  pinescript.__bar = 0;
-
-  // Growing OHLCV windows: each is a SeriesArray that gains one element per bar,
-  // so window built-ins like sma and highest see history up to the current bar.
-  const O = pinescript.asSeries([]), H = pinescript.asSeries([]), L = pinescript.asSeries([]);
-  const C = pinescript.asSeries([]), V = pinescript.asSeries([]), T = pinescript.asSeries([]);
-  const HL2 = pinescript.asSeries([]), HLC3 = pinescript.asSeries([]), OHLC4 = pinescript.asSeries([]);
-  globalThis.open = O; globalThis.high = H; globalThis.low = L; globalThis.close = C;
-  globalThis.volume = V; globalThis.time = T;
-  globalThis.hl2 = HL2; globalThis.hlc3 = HLC3; globalThis.ohlc4 = OHLC4;
-  globalThis.syminfo = globalThis.syminfo || { tickerid: 'SYNTHETIC', ticker: 'SYNTHETIC', mintick: 0.01 };
-
-  const rt = globalThis.__pineRuntime;
-  for (let i = 0; i < n; i++) {
-    O.push(inOpen[i]); H.push(inHigh[i]); L.push(inLow[i]); C.push(inClose[i]); V.push(inVol[i]); T.push(inTime[i]);
-    HL2.push((inHigh[i] + inLow[i]) / 2);
-    HLC3.push((inHigh[i] + inLow[i] + inClose[i]) / 3);
-    OHLC4.push((inOpen[i] + inHigh[i] + inLow[i] + inClose[i]) / 4);
-
-    pinescript.__bar = i;
-    rt.__barIndex = i;
-    rt.__plotIdx = 0;
-    rt.__shapeIdx = 0;
-    globalThis.bar_index = i;
-    globalThis.last_bar_index = n - 1;
-    globalThis.time_tradingday = inTime[i];
-    globalThis.time_close = inTime[i];
-    globalThis.last_bar_time = inTime[n - 1];
-    globalThis.timenow = inTime[n - 1];
-    globalThis.barstate = {
-      isfirst: i === 0, islast: i === n - 1, isrealtime: false, ishistory: true,
-      isconfirmed: true, isnew: true, islastconfirmedhistory: i === n - 1,
-    };
-
-    main();
-  }
-
-  // Backfill skipped bars so every output series has exactly n entries.
-  for (const k of Object.keys(rt.plots)) {
-    const d = rt.plots[k].data;
-    for (let i = 0; i < n; i++) if (d[i] === undefined) d[i] = null;
-  }
-  for (const k of Object.keys(rt.plotshapes)) {
-    const d = rt.plotshapes[k].data;
-    for (let i = 0; i < n; i++) if (d[i] === undefined) d[i] = false;
-  }
-  return rt;
+// data: { open, high, low, close, volume, time } as equal-length arrays.
+function run(data, options) {
+  return script.$.run(main, data, options);
 }
 
-
-export { main, run
-};
+export { run, main };
+export default run;

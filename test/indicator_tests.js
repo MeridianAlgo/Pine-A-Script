@@ -164,7 +164,7 @@ for (const tc of testCases) {
     assert(typeof result.code === 'string' && result.code.length > 0, 'Transpilation produced empty output');
 
     // Step 2: Run the reviewer on the generated code
-    const report = await reviewGeneratedCode(result.code, { ai: false });
+    const report = await reviewGeneratedCode(result.code, { warnings: result.warnings });
     assert(report.ok, `Reviewer flagged errors: ${report.errors.join('; ')}`);
 
     const warningNote = report.warnings.length > 0

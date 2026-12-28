@@ -1,0 +1,118 @@
+// Parameter order of built-ins, used to place Pine's named arguments. Only the
+// parameters the runtime reads need to be listed, in Pine's documented order.
+// Drawing and table functions are not here: they take named arguments at runtime.
+
+const spec = (text) => text.split(' ');
+
+const TRADE = spec('id direction qty limit stop oca_name oca_type comment alert_message disable_alert when');
+const SOURCE_LENGTH = spec('source length');
+const PIVOT = spec('source leftbars rightbars');
+const DECLARATION = spec('title shorttitle overlay format precision scale');
+
+export const SIGNATURES = {
+  indicator: spec('title shorttitle overlay format precision scale max_bars_back timeframe'),
+  study: DECLARATION,
+  library: spec('title overlay'),
+  strategy: [...DECLARATION, ...spec('pyramiding calc_on_order_fills calc_on_every_tick max_bars_back backtest_fill_limits_assumption default_qty_type default_qty_value initial_capital currency slippage commission_type commission_value process_orders_on_close')],
+
+  plot: spec('series title color linewidth style'),
+  plotshape: spec('series title style location color offset text'),
+  plotchar: spec('series title char location color offset text'),
+  plotarrow: spec('series title'),
+  plotcandle: spec('open high low close title color'),
+  plotbar: spec('open high low close title color'),
+  bgcolor: spec('color offset editable show_last title'),
+  barcolor: spec('color offset editable show_last title'),
+  hline: spec('price title color linestyle linewidth'),
+  alertcondition: spec('condition title message'),
+  alert: spec('message freq'),
+  timestamp: spec('year month day hour minute second'),
+  time: spec('timeframe session timezone'),
+  time_close: spec('timeframe session timezone'),
+  'request.security': spec('symbol timeframe expression gaps lookahead'),
+  'request.security_lower_tf': spec('symbol timeframe expression'),
+
+  'ta.sma': SOURCE_LENGTH,
+  'ta.ema': SOURCE_LENGTH,
+  'ta.rma': SOURCE_LENGTH,
+  'ta.wma': SOURCE_LENGTH,
+  'ta.vwma': SOURCE_LENGTH,
+  'ta.hma': SOURCE_LENGTH,
+  'ta.highest': SOURCE_LENGTH,
+  'ta.lowest': SOURCE_LENGTH,
+  'ta.highestbars': SOURCE_LENGTH,
+  'ta.lowestbars': SOURCE_LENGTH,
+  'ta.change': SOURCE_LENGTH,
+  'ta.mom': SOURCE_LENGTH,
+  'ta.roc': SOURCE_LENGTH,
+  'ta.rising': SOURCE_LENGTH,
+  'ta.falling': SOURCE_LENGTH,
+  'ta.rsi': SOURCE_LENGTH,
+  'ta.dev': SOURCE_LENGTH,
+  'ta.median': SOURCE_LENGTH,
+  'ta.mode': SOURCE_LENGTH,
+  'ta.range': SOURCE_LENGTH,
+  'ta.cci': SOURCE_LENGTH,
+  'ta.cmo': SOURCE_LENGTH,
+  'ta.cog': SOURCE_LENGTH,
+  'ta.mfi': spec('series length'),
+  'ta.percentrank': SOURCE_LENGTH,
+  'ta.percentile_nearest_rank': spec('source length percentage'),
+  'ta.percentile_linear_interpolation': spec('source length percentage'),
+  'ta.stdev': spec('source length biased'),
+  'ta.variance': spec('source length biased'),
+  'ta.alma': spec('series length offset sigma floor'),
+  'ta.linreg': spec('source length offset'),
+  'ta.bb': spec('series length mult'),
+  'ta.bbw': spec('series length mult'),
+  'ta.kc': spec('series length mult useTrueRange'),
+  'ta.kcw': spec('series length mult useTrueRange'),
+  'ta.macd': spec('source fastlen slowlen siglen'),
+  'ta.atr': spec('length'),
+  'ta.wpr': spec('length'),
+  'ta.tr': spec('handle_na'),
+  'ta.stoch': spec('source high low length'),
+  'ta.supertrend': spec('factor atrPeriod'),
+  'ta.dmi': spec('diLength adxSmoothing'),
+  'ta.sar': spec('start inc max'),
+  'ta.pivothigh': PIVOT,
+  'ta.pivotlow': PIVOT,
+  'ta.crossover': spec('source1 source2'),
+  'ta.crossunder': spec('source1 source2'),
+  'ta.cross': spec('source1 source2'),
+  'ta.correlation': spec('source1 source2 length'),
+  'ta.valuewhen': spec('condition source occurrence'),
+  'ta.barssince': spec('condition'),
+  'ta.cum': spec('source'),
+  'ta.tsi': spec('source short_length long_length'),
+  'ta.vwap': spec('source anchor'),
+
+  'math.round': spec('number precision'),
+  'math.sum': SOURCE_LENGTH,
+  'math.random': spec('min max seed'),
+  'str.tostring': spec('value format'),
+  'str.format_time': spec('time format timezone'),
+  'str.replace': spec('source target replacement occurrence'),
+  'str.substring': spec('source begin_pos end_pos'),
+  'str.contains': spec('source str'),
+  'str.split': spec('string separator'),
+  'color.new': spec('color transp'),
+  'color.rgb': spec('red green blue transp'),
+  'color.from_gradient': spec('value bottom_value top_value bottom_color top_color'),
+  'array.new': spec('size initial_value'),
+  'matrix.new': spec('rows columns initial_value'),
+  'timeframe.change': spec('timeframe'),
+  'timeframe.in_seconds': spec('timeframe'),
+
+  'strategy.entry': TRADE,
+  'strategy.order': TRADE,
+  'strategy.close': spec('id comment qty qty_percent alert_message immediately disable_alert when'),
+  'strategy.close_all': spec('comment alert_message immediately disable_alert when'),
+  'strategy.exit': spec('id from_entry qty qty_percent profit limit loss stop trail_price trail_points trail_offset oca_name comment comment_profit comment_loss comment_trailing alert_message alert_profit alert_loss alert_trailing disable_alert when'),
+  'strategy.cancel': spec('id'),
+};
+
+for (const kind of ['int', 'float', 'bool', 'string', 'symbol', 'timeframe', 'session', 'color', 'price', 'time', 'text_area', 'enum', 'source']) {
+  SIGNATURES[`input.${kind}`] = spec('defval title');
+}
+SIGNATURES.input = spec('defval title');

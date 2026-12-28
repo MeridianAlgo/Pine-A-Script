@@ -95,8 +95,11 @@ Pine-A-Script/
 ├── src/
 │   ├── lexer.js        # Tokenization for PineScript syntax
 │   ├── parser.js       # AST generation supporting Pine v5/v6
-│   ├── generator.js    # JavaScript code emission with runtime shims
-│   ├── builtins.js      # JavaScript implementations of Pine built-ins
+│   ├── generator.js    # JavaScript code emission
+│   ├── signatures.js    # Built-in parameter names for named arguments
+│   ├── runtime.js       # Bar loop and core built-ins
+│   ├── runtime-objects.js   # Collections, drawings, user types
+│   ├── runtime-strategy.js  # strategy.* broker emulator
 │   ├── transpiler.js    # Main entry point (lexer -> parser -> generator)
 │   └── cli.js           # Command-line interface
 ├── examples/            # Optional local Pine fixtures (not tracked)
